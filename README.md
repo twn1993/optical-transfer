@@ -190,8 +190,6 @@ In a 1080p full-screen window the viewer picks the largest integer scale that fi
 
 ## Performance and Tuning
 
-For a source-backed discussion of encoder throughput opportunities, trade-offs, and validation limits, see [Encoder Optimization Notes](ENCODER_OPTIMIZATION.md).
-
 The numbers below are **design budgets for a 20 MiB file (20,971,520 bytes)** assuming all frames are captured on the first pass, with default `--parity-group 8` and `--manifest-every 64`:
 
 | Preset | Data frames | Parity frames | Manifest frames | Total frames | Time at 120 ms/frame | Budget throughput |
