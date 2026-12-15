@@ -162,6 +162,84 @@
   var MAX_INTERVAL = 2000;
   var INTERVAL_STEP = 10;
 
+  // -------------------------------------------------------------------------
+  // Timing instrumentation (in-memory only; does not change playback).
+  // Inspect from the console or automation via window.OFTViewerMetrics.snapshot()
+  // or JSON.stringify(window.OFTViewerMetrics.snapshot()).
+  // -------------------------------------------------------------------------
+  var perfNow = function () {
+    return (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+  };
+  var RECENT_METRIC_LIMIT = 50;
+
+  function newStat() {
+    return { last: 0, total: 0, count: 0, max: 0 };
+  }
+
+  function recordStat(stat, value) {
+    if (!isFinite(value) || value < 0) return;
+    stat.last = value;
+    stat.total += value;
+    stat.count++;
+    if (value > stat.max) stat.max = value;
+  }
+
+  function statSnapshot(stat) {
+    return {
+      last: stat.last,
+      avg: stat.count ? stat.total / stat.count : 0,
+      max: stat.max,
+      count: stat.count
+    };
+  }
+
+  function freshMetrics() {
+    return {
+      playbackStartedAt: 0,
+      playbackStartedWall: 0,
+      framesRendered: 0,
+      startupHoldMs: 0,
+      intervalMsAtStart: intervalMs,
+      startupMsAtStart: startupMs,
+      lastFrameIndex: -1,
+      lastFrameStartedAt: 0,
+      nextScheduledAt: 0,
+      renderMs: newStat(),
+      framePeriodMs: newStat(),
+      scheduleDelayMs: newStat(),
+      recent: []
+    };
+  }
+
+  var M = freshMetrics();
+
+  function snapshotMetrics() {
+    var elapsedMs = M.playbackStartedAt > 0 ? (perfNow() - M.playbackStartedAt) : 0;
+    return {
+      playbackStartedWall: M.playbackStartedWall || null,
+      elapsedMs: elapsedMs,
+      intervalMs: intervalMs,
+      startupMs: startupMs,
+      intervalMsAtStart: M.intervalMsAtStart,
+      startupMsAtStart: M.startupMsAtStart,
+      framesRendered: M.framesRendered,
+      currentFrameIndex: frameIndex,
+      playing: playing,
+      warmingUp: warmingUp,
+      startupHoldMs: M.startupHoldMs,
+      renderMs: statSnapshot(M.renderMs),
+      framePeriodMs: statSnapshot(M.framePeriodMs),
+      scheduleDelayMs: statSnapshot(M.scheduleDelayMs),
+      recent: M.recent.slice()
+    };
+  }
+
+  window.OFTViewerMetrics = {
+    snapshot: snapshotMetrics,
+    reset: function () { M = freshMetrics(); },
+    recentLimit: RECENT_METRIC_LIMIT
+  };
+
   // RGBA little-endian pixel values for the Uint32Array view.
   var probe = new ArrayBuffer(4);
   new Uint32Array(probe)[0] = 0x01020304;
@@ -233,6 +311,7 @@
     if (!ready) {
       return;
     }
+    var renderStartedAt = perfNow();
     var frames = G.frames;
     var n = frames.length;
     index = ((index % n) + n) % n;
@@ -287,6 +366,19 @@
     }
 
     ctx.putImageData(imageData, 0, 0);
+
+    var renderFinishedAt = perfNow();
+    var renderMs = renderFinishedAt - renderStartedAt;
+    recordStat(M.renderMs, renderMs);
+    M.framesRendered++;
+    M.lastFrameIndex = index;
+    M.lastFrameStartedAt = renderStartedAt;
+    if (M.recent.length >= RECENT_METRIC_LIMIT) M.recent.shift();
+    M.recent.push({
+      frame: index,
+      startedAtMs: renderStartedAt,
+      renderMs: renderMs
+    });
   }
 
   function clearTimer() {
@@ -299,10 +391,18 @@
   function schedule() {
     clearTimer();
     warmingUp = false;
+    M.nextScheduledAt = perfNow() + intervalMs;
     timerId = setTimeout(function () {
       timerId = null;
       if (!playing) {
         return;
+      }
+      var t = perfNow();
+      if (M.lastFrameStartedAt > 0) {
+        recordStat(M.framePeriodMs, t - M.lastFrameStartedAt);
+      }
+      if (M.nextScheduledAt > 0) {
+        recordStat(M.scheduleDelayMs, t - M.nextScheduledAt);
       }
       renderFrame(frameIndex + 1);
       schedule();
@@ -316,6 +416,9 @@
       return;
     }
     warmingUp = false;
+    if (M.playbackStartedAt > 0) {
+      M.startupHoldMs = perfNow() - M.playbackStartedAt;
+    }
     layout();
     renderFrame(frameIndex + 1);
     schedule();
@@ -325,6 +428,9 @@
     overlay.classList.add('hidden');
     stage.style.display = 'block';
     layout();
+    M = freshMetrics();
+    M.playbackStartedAt = perfNow();
+    M.playbackStartedWall = Date.now();
     playing = true;
     renderFrame(frameIndex);
     clearTimer();
@@ -365,8 +471,11 @@
       playing = false;
       warmingUp = false;
       clearTimer();
+      M.lastFrameStartedAt = 0;
+      M.nextScheduledAt = 0;
     } else {
       playing = true;
+      M.lastFrameStartedAt = 0;
       schedule();
     }
   }
@@ -421,6 +530,7 @@
     started = false;
     warmingUp = false;
     clearTimer();
+    M = freshMetrics();
     frameIndex = 0;
     updateIntervalText();
     stage.style.display = 'none';

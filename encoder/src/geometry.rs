@@ -71,7 +71,7 @@ impl Grid {
 
     /// Packed frame bytes: `ceil(Iw*Ih / 8)`.
     pub fn packed_bytes(self) -> usize {
-        (self.inner_cells() + 7) / 8
+        self.inner_cells().div_ceil(8)
     }
 
     /// Default integer PNG scale (for 1080p): coarse 4, medium 3, fine 2.

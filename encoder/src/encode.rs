@@ -6,19 +6,17 @@
 //! - `<out>/info.json` (summary metadata)
 //! - optionally `<out>/png/frame_XXXX.png` (RGB8, integer-scaled grid frames)
 
-use crate::frame::{
-    build_packed_frame, xor_into, Header, TYPE_DATA, TYPE_MANIFEST, TYPE_PARITY,
-};
+use crate::frame::{build_packed_frame, xor_into, Header, TYPE_DATA, TYPE_MANIFEST, TYPE_PARITY};
 use crate::geometry::Grid;
 use crate::manifest::{truncate_name, Manifest};
-use crate::sequence::{build_sequence, frame_counts, FrameKind};
+use crate::sequence::{build_sequence_with_options, frame_counts, FrameKind};
 use crate::viewer::VIEWER_HTML;
 
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
-use std::io::{BufWriter, Read, Write};
+use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -27,12 +25,16 @@ pub const DEFAULT_INTERVAL_MS: u32 = 120;
 pub const DEFAULT_STARTUP_MS: u32 = 1200;
 pub const DEFAULT_PARITY_GROUP: u32 = 8;
 pub const DEFAULT_MANIFEST_EVERY: u32 = 64;
+/// 1 = no interleaving (existing behavior); >= 2 interleaves DATA frames
+/// across that many parity groups per block (opt-in).
+pub const DEFAULT_INTERLEAVE_GROUPS: u32 = 1;
 
 pub const MIN_INTERVAL_MS: u32 = 1;
 pub const MAX_INTERVAL_MS: u32 = 60000;
 pub const MIN_STARTUP_MS: u32 = 0;
 pub const MAX_STARTUP_MS: u32 = 60000;
 pub const MAX_PARITY_GROUP: u32 = 32;
+pub const MAX_INTERLEAVE_GROUPS: u32 = 16;
 pub const MAX_PNG_SCALE: u32 = 16;
 
 #[derive(Clone, Debug)]
@@ -42,6 +44,7 @@ pub struct EncodeOptions {
     pub startup_ms: u32,
     pub parity_group: u32,
     pub manifest_every: u32,
+    pub interleave_groups: u32,
     pub png_frames: bool,
     pub png_scale: Option<u32>,
 }
@@ -54,6 +57,7 @@ impl Default for EncodeOptions {
             startup_ms: DEFAULT_STARTUP_MS,
             parity_group: DEFAULT_PARITY_GROUP,
             manifest_every: DEFAULT_MANIFEST_EVERY,
+            interleave_groups: DEFAULT_INTERLEAVE_GROUPS,
             png_frames: false,
             png_scale: None,
         }
@@ -64,7 +68,8 @@ impl EncodeOptions {
     /// Scale used for PNG frames: explicit override or the grid default
     /// (coarse 4 / medium 3 / fine 2).
     pub fn effective_png_scale(&self) -> u32 {
-        self.png_scale.unwrap_or_else(|| self.grid.default_png_scale())
+        self.png_scale
+            .unwrap_or_else(|| self.grid.default_png_scale())
     }
 }
 
@@ -75,7 +80,7 @@ pub fn validate_options(options: &EncodeOptions) -> Result<(), String> {
             MIN_INTERVAL_MS, MAX_INTERVAL_MS, options.interval_ms
         ));
     }
-    if options.startup_ms < MIN_STARTUP_MS || options.startup_ms > MAX_STARTUP_MS {
+    if options.startup_ms > MAX_STARTUP_MS {
         return Err(format!(
             "--startup-ms must be in {}..={} ms (got {})",
             MIN_STARTUP_MS, MAX_STARTUP_MS, options.startup_ms
@@ -90,8 +95,20 @@ pub fn validate_options(options: &EncodeOptions) -> Result<(), String> {
     if options.manifest_every == 0 {
         return Err("--manifest-every must be >= 1".to_string());
     }
+    if !(1..=MAX_INTERLEAVE_GROUPS).contains(&options.interleave_groups) {
+        return Err(format!(
+            "--interleave-groups must be in 1..={} (got {})",
+            MAX_INTERLEAVE_GROUPS, options.interleave_groups
+        ));
+    }
+    if options.interleave_groups > 1 && options.parity_group == 0 {
+        return Err(
+            "--interleave-groups > 1 requires --parity-group > 0 (cross-group interleaving needs parity groups)"
+                .to_string(),
+        );
+    }
     if let Some(scale) = options.png_scale {
-        if scale < 1 || scale > MAX_PNG_SCALE {
+        if !(1..=MAX_PNG_SCALE).contains(&scale) {
             return Err(format!(
                 "--png-scale must be in 1..={} (got {})",
                 MAX_PNG_SCALE, scale
@@ -118,6 +135,7 @@ pub struct EncodeReport {
     pub startup_ms: u32,
     pub parity_group: u32,
     pub manifest_every: u32,
+    pub interleave_groups: u32,
     pub name: String,
     pub out_dir: PathBuf,
     pub viewer_html: PathBuf,
@@ -268,8 +286,8 @@ pub fn cell_is_black(grid: Grid, packed: &[u8], r: usize, c: usize) -> bool {
 }
 
 fn write_rgb_png(path: &Path, width: u32, height: u32, rgb: &[u8]) -> Result<(), String> {
-    let file = File::create(path)
-        .map_err(|e| format!("cannot create PNG '{}': {e}", path.display()))?;
+    let file =
+        File::create(path).map_err(|e| format!("cannot create PNG '{}': {e}", path.display()))?;
     let writer = BufWriter::new(file);
     let mut encoder = png::Encoder::new(writer, width, height);
     encoder.set_color(png::ColorType::Rgb);
@@ -321,8 +339,7 @@ impl<'a> Emitter<'a> {
 
         if let Some(png) = self.png.as_mut() {
             let idx = self.frames_written;
-            let (w, h) =
-                render_grid_rgb(grid, &packed, png.scale, &mut png.buf, &mut png.rowbuf);
+            let (w, h) = render_grid_rgb(grid, &packed, png.scale, &mut png.buf, &mut png.rowbuf);
             let path = png.dir.join(format!("frame_{idx:04}.png"));
             write_rgb_png(&path, w, h, &png.buf)?;
         }
@@ -354,8 +371,8 @@ pub fn encode_file(
 ) -> Result<EncodeReport, String> {
     validate_options(options)?;
 
-    let meta = fs::metadata(input)
-        .map_err(|e| format!("cannot stat input '{}': {e}", input.display()))?;
+    let meta =
+        fs::metadata(input).map_err(|e| format!("cannot stat input '{}': {e}", input.display()))?;
     if !meta.is_file() {
         return Err(format!("input '{}' is not a regular file", input.display()));
     }
@@ -366,7 +383,7 @@ pub fn encode_file(
     let data_frames_u64 = if file_size == 0 {
         0
     } else {
-        (file_size + capacity as u64 - 1) / capacity as u64
+        file_size.div_ceil(capacity as u64)
     };
     if data_frames_u64 > u32::MAX as u64 {
         return Err(format!(
@@ -399,7 +416,11 @@ pub fn encode_file(
 
     let transfer_id = derive_transfer_id();
     let scale = options.effective_png_scale();
-    let png_scale_opt = if options.png_frames { Some(scale) } else { None };
+    let png_scale_opt = if options.png_frames {
+        Some(scale)
+    } else {
+        None
+    };
 
     fs::create_dir_all(out_dir)
         .map_err(|e| format!("cannot create output dir '{}': {e}", out_dir.display()))?;
@@ -461,7 +482,12 @@ pub fn encode_file(
     gd.write_all(prefix.as_bytes())
         .map_err(|e| format!("write grid-data.js: {e}"))?;
 
-    let sequence = build_sequence(data_frames, options.manifest_every, options.parity_group);
+    let sequence = build_sequence_with_options(
+        data_frames,
+        options.manifest_every,
+        options.parity_group,
+        options.interleave_groups,
+    );
     if sequence.len() as u32 != counts.total_frames {
         return Err(format!(
             "internal error: sequence length {} != expected {}",
@@ -494,12 +520,11 @@ pub fn encode_file(
         } else {
             let mut reader = File::open(input)
                 .map_err(|e| format!("cannot reopen input '{}': {e}", input.display()))?;
-            let mut parity_acc: Vec<u8> = if options.parity_group > 0 {
-                vec![0u8; capacity]
-            } else {
-                Vec::new()
-            };
-            let mut next_data: u32 = 0;
+            // Parity accumulators are allocated lazily per group so opt-in
+            // interleaving only keeps the groups of the current block in memory.
+            let mut parity_accs: Vec<Option<Vec<u8>>> = Vec::new();
+            let mut read_pos: u64 = 0;
+            let mut emitted_data: u32 = 0;
 
             for kind in &sequence {
                 match *kind {
@@ -507,18 +532,27 @@ pub fn encode_file(
                         emitter.emit(&manifest_header, &manifest_payload)?;
                     }
                     FrameKind::Data(i) => {
-                        if i != next_data {
+                        if i >= data_frames {
                             return Err(format!(
-                                "internal error: data frame order mismatch (expected {next_data}, got {i})"
+                                "internal error: data frame index {i} >= data_frames {data_frames}"
                             ));
                         }
                         let offset = i as u64 * capacity as u64;
                         let remaining = file_size - offset;
                         let expected_len = std::cmp::min(capacity as u64, remaining) as usize;
+                        if read_pos != offset {
+                            reader.seek(SeekFrom::Start(offset)).map_err(|e| {
+                                format!(
+                                    "seek error at data frame {i} of '{}': {e}",
+                                    input.display()
+                                )
+                            })?;
+                        }
                         let mut payload = vec![0u8; expected_len];
                         reader.read_exact(&mut payload).map_err(|e| {
                             format!("read error at data frame {i} of '{}': {e}", input.display())
                         })?;
+                        read_pos = offset + expected_len as u64;
                         let header = Header {
                             frame_type: TYPE_DATA,
                             transfer_id,
@@ -530,12 +564,31 @@ pub fn encode_file(
                         };
                         emitter.emit(&header, &payload)?;
                         if options.parity_group > 0 {
-                            xor_into(&mut parity_acc, &payload);
+                            let group = i
+                                .checked_div(options.parity_group)
+                                .expect("validated --parity-group > 0")
+                                as usize;
+                            if parity_accs.len() <= group {
+                                parity_accs.resize_with(group + 1, || None);
+                            }
+                            let acc = parity_accs[group].get_or_insert_with(|| vec![0u8; capacity]);
+                            xor_into(acc, &payload);
                         }
-                        next_data += 1;
+                        emitted_data += 1;
                     }
-                    FrameKind::Parity { group, first, count } => {
-                        let payload = std::mem::replace(&mut parity_acc, vec![0u8; capacity]);
+                    FrameKind::Parity {
+                        group,
+                        first,
+                        count,
+                    } => {
+                        let payload = if options.parity_group > 0 {
+                            parity_accs
+                                .get_mut(group as usize)
+                                .and_then(|slot| slot.take())
+                                .unwrap_or_else(|| vec![0u8; capacity])
+                        } else {
+                            vec![0u8; capacity]
+                        };
                         let header = Header {
                             frame_type: TYPE_PARITY,
                             transfer_id,
@@ -549,9 +602,9 @@ pub fn encode_file(
                     }
                 }
             }
-            if next_data != data_frames {
+            if emitted_data != data_frames {
                 return Err(format!(
-                    "internal error: read {next_data} data frames, expected {data_frames}"
+                    "internal error: emitted {emitted_data} data frames, expected {data_frames}"
                 ));
             }
         }
@@ -567,8 +620,7 @@ pub fn encode_file(
         drop(emitter);
         gd.write_all(b"]};\n")
             .map_err(|e| format!("write grid-data.js: {e}"))?;
-        gd.flush()
-            .map_err(|e| format!("flush grid-data.js: {e}"))?;
+        gd.flush().map_err(|e| format!("flush grid-data.js: {e}"))?;
 
         let png_dir = if options.png_frames {
             Some(out_dir.join("png"))
@@ -576,8 +628,15 @@ pub fn encode_file(
             None
         };
 
+        // Only include the opt-in interleaving field when enabled so default
+        // output stays byte-for-byte compatible with earlier encoders.
+        let interleave_field = if options.interleave_groups > 1 {
+            format!(",\n  \"interleaveGroups\": {}", options.interleave_groups)
+        } else {
+            String::new()
+        };
         let info = format!(
-            "{{\n  \"fileName\": {},\n  \"fileSize\": {},\n  \"sha256\": {},\n  \"transferId\": {},\n  \"grid\": {},\n  \"cols\": {},\n  \"rows\": {},\n  \"capacity\": {},\n  \"dataFrames\": {},\n  \"parityFrames\": {},\n  \"manifests\": {},\n  \"totalFrames\": {},\n  \"intervalMs\": {},\n  \"parityGroup\": {},\n  \"manifestEvery\": {},\n  \"pngFrames\": {},\n  \"pngScale\": {}\n}}\n",
+            "{{\n  \"fileName\": {},\n  \"fileSize\": {},\n  \"sha256\": {},\n  \"transferId\": {},\n  \"grid\": {},\n  \"cols\": {},\n  \"rows\": {},\n  \"capacity\": {},\n  \"dataFrames\": {},\n  \"parityFrames\": {},\n  \"manifests\": {},\n  \"totalFrames\": {},\n  \"intervalMs\": {},\n  \"parityGroup\": {},\n  \"manifestEvery\": {}{},\n  \"pngFrames\": {},\n  \"pngScale\": {}\n}}\n",
             json_escape(&name),
             file_size,
             json_escape(&sha256_hexstr),
@@ -593,6 +652,7 @@ pub fn encode_file(
             options.interval_ms,
             options.parity_group,
             options.manifest_every,
+            interleave_field,
             if options.png_frames { "true" } else { "false" },
             match png_scale_opt {
                 Some(s) => s.to_string(),
@@ -618,6 +678,7 @@ pub fn encode_file(
             startup_ms: options.startup_ms,
             parity_group: options.parity_group,
             manifest_every: options.manifest_every,
+            interleave_groups: options.interleave_groups,
             name,
             out_dir: out_dir.to_path_buf(),
             viewer_html,

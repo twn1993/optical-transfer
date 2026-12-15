@@ -170,6 +170,7 @@ optical-encode-grid --help all            # every topic at once
 | `--startup-ms <MS>` | `1200` | `0..=60000` | Warm-up hold for frame 0 (MANIFEST) after full-screen playback starts. The viewer holds frame 0 for `max(startup-ms, interval)` before cycling. Use `1500..3000` if full-screen/first paint needs more time; `0` disables it. |
 | `--parity-group <N>` | `8` | `0..=32` | One XOR parity frame per `N` data frames. Recovers exactly one missing data frame in a group. `0` disables parity (fewer frames, but a missed frame waits for the next loop). `1` copies each data frame. |
 | `--manifest-every <N>` | `64` | `>= 1` | Insert a MANIFEST frame before every `N`-th data frame. Smaller values help a receiver that joins late or misses the first manifest, at the cost of extra frames. |
+| `--interleave-groups <K>` | `1` | `1..=16` (opt-in) | `1` = existing sequential order unchanged. `K >= 2` (requires `--parity-group > 0`) sends DATA frames of K consecutive parity groups round-robin in a block so adjacent DATA frames belong to different parity groups; frame format, counts, manifest placement and the receiver are unchanged. Helps short bursts of missed frames; no gain on independent random losses. |
 | `--png-frames` | off | flag | Additionally write each frame as an integer-scaled RGB8 PNG under `<out>/png/`. Intended for debugging and small files; large files produce many PNGs. |
 | `--png-scale <N>` | `coarse 4, medium 3, fine 2` | `1..=16` | Pixels per cell for `--png-frames` (ignored without it). |
 | `-h`, `--help [TOPIC]` | — | topic | Show the compact help index or expand one topic. |
@@ -188,6 +189,8 @@ In a 1080p full-screen window the viewer picks the largest integer scale that fi
 ---
 
 ## Performance and Tuning
+
+For a source-backed discussion of encoder throughput opportunities, trade-offs, and validation limits, see [Encoder Optimization Notes](ENCODER_OPTIMIZATION.md).
 
 The numbers below are **design budgets for a 20 MiB file (20,971,520 bytes)** assuming all frames are captured on the first pass, with default `--parity-group 8` and `--manifest-every 64`:
 
@@ -219,6 +222,13 @@ Raise the timing values when generating a new output directory (the receiver nee
 - Use `--grid fine --interval 120` (or try `100` if capture is very reliable).
 - Keep `--parity-group 8` for safety; `--parity-group 0` removes roughly 10–12% of frames but sacrifices single-frame recovery.
 - Use the default `--manifest-every 64`; only lower it if you need faster late-join manifest discovery.
+
+### Opt-in interleaving and timing instrumentation
+
+- `--interleave-groups K` (default `1`, off) is an opt-in burst-loss aid. Default output is unchanged. When enabled (`K >= 2`, requires `--parity-group > 0`), `info.json` also records `interleaveGroups`. Receiver compatibility is unchanged because frame identity/parity fields are unchanged.
+- `--parity-group 0` remains a tuning knob, not a default change.
+- Viewer instrumentation: `window.OFTViewerMetrics.snapshot()` returns render duration, actual frame period, timer schedule delay, startup hold and recent frame samples. It does not change playback or on-screen content.
+- Receiver instrumentation: the UI shows unique new frame rate, CRC rejects/other failures, scan time and elapsed/completion time. **Export metrics (JSON)** downloads a snapshot (`window.OFTGetMetrics()` / `window.OFTExportMetrics()` are also available for automation). Metrics distinguish unique frames, duplicates, early-dedup skips, grab/decode durations and scan intervals.
 
 ---
 
@@ -265,12 +275,15 @@ Frames loop continuously in this pattern:
 - after each parity group of `parity_group` data frames, its PARITY frame is inserted;
 - an empty file produces only the MANIFEST frame.
 
+With the opt-in `--interleave-groups K` (default `1` = off) and `parity_group = G >= 1`, DATA frames are grouped into blocks of up to K consecutive parity groups. Within a block, round `r` emits DATA frame `first + r` of each group in group order, and after all rounds the PARITY frame of each group in the block is emitted. Adjacent DATA frames then belong to different parity groups. MANIFEST placement rules and all frame counts/contents are unchanged, so existing receivers decode interleaved streams without modification.
+
 The viewer holds frame 0 for `max(startup_ms, interval_ms)` and then advances one frame every `interval_ms`.
 
 ### Receiver behavior
 
-- Capture frames via `getDisplayMedia`; scan about every 65 ms.
-- Locate the black ring, try `coarse` / `medium` / `fine`, majority-decode the header, validate fields and CRC32C, and sample the payload.
+- Capture frames via `getDisplayMedia`. When `requestVideoFrameCallback` is available, scans follow newly presented video frames (with a 200 ms watchdog and a timer fallback if callbacks stop); otherwise it scans about every 65 ms with `setTimeout`.
+- Locate the black ring, try `coarse` / `medium` / `fine`, majority-decode the header, validate fields and CRC32C, and sample the payload. Sampling pixel offsets are cached per geometry/bbox/image size.
+- Safe early dedup: when the full 32-byte header (including the payload CRC field) exactly matches the last CRC-validated frame, payload sampling/CRC is skipped and the cached frame is fed to the receiver state machine as a duplicate. Any changed header still gets full payload sampling and CRC32C validation.
 - Deduplicate frames by `transfer_id` + frame type/index; recover single missing frames from parity groups; track missing data frames.
 - When the manifest and all DATA frames are present, concatenate the frames, verify length and SHA-256 against the manifest, and deliver the file. Any mismatch is reported and the file is not delivered.
 - A new `transfer_id` resets the receiver session.

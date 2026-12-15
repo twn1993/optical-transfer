@@ -160,6 +160,7 @@
       <button id="btnStart" class="primary" type="button">Select screen/window and start recognition</button>
       <button id="btnStop" class="secondary" type="button" disabled>Stop capture</button>
       <button id="btnReset" class="secondary" type="button">Reset receiver</button>
+      <button id="btnMetrics" class="secondary" type="button">Export metrics (JSON)</button>
     </div>
     <div class="file-row">
       <label class="file-label" for="fileInput">Debug: choose PNG/JPG image frames</label>
@@ -184,6 +185,10 @@
       <div><span class="label">Duplicate frames / parity groups</span><span id="stDup" class="val">0 / 0</span></div>
       <div><span class="label">Frames recovered by parity</span><span id="stRecovered" class="val">0</span></div>
       <div><span class="label">Last failure reason</span><span id="stLastReason" class="val mono">—</span></div>
+      <div><span class="label">Unique new frame rate</span><span id="stUnique" class="val">0 frames (0.0 fps)</span></div>
+      <div><span class="label">CRC rejects / other failures</span><span id="stCrc" class="val">0 / 0</span></div>
+      <div><span class="label">Scan time last / avg</span><span id="stScanMs" class="val">—</span></div>
+      <div><span class="label">Elapsed / completion</span><span id="stTiming" class="val">—</span></div>
     </div>
   </section>
 
@@ -701,8 +706,58 @@
     return null;
   }
 
+  // Sampling offsets (pixel byte offsets for every column/row center) only
+  // depend on geometry, clamped bbox and image size. Cache a few recent sets
+  // so repeated scans of the same bbox do not allocate/recompute them.
+  var OFFSET_CACHE = [];
+  var OFFSET_CACHE_MAX = 8;
+
+  function samplingOffsetsKey(geom, left, top, right, bottom, w, h) {
+    return geom.name + '|' + w + 'x' + h + '|' + left + ',' + top + ',' + right + ',' + bottom;
+  }
+
+  function getSamplingOffsets(geom, left, top, right, bottom, w, h) {
+    var key = samplingOffsetsKey(geom, left, top, right, bottom, w, h);
+    for (var i = 0; i < OFFSET_CACHE.length; i++) {
+      if (OFFSET_CACHE[i].key === key) {
+        var hit = OFFSET_CACHE[i];
+        if (i > 0) {
+          OFFSET_CACHE.splice(i, 1);
+          OFFSET_CACHE.unshift(hit);
+        }
+        return hit;
+      }
+    }
+    var cols = geom.cols, rows = geom.rows;
+    var rowStride = w * 4;
+    var xOff = new Int32Array(cols);
+    var yOff = new Int32Array(rows);
+    var bw = right - left, bh = bottom - top;
+    var fw = bw / cols, fh = bh / rows;
+    var c, r, px, py;
+    for (c = 0; c < cols; c++) {
+      px = Math.floor(left + (c + 0.5) * fw);
+      if (px < left) px = left; else if (px >= right) px = right - 1;
+      xOff[c] = px * 4;
+    }
+    for (r = 0; r < rows; r++) {
+      py = Math.floor(top + (r + 0.5) * fh);
+      if (py < top) py = top; else if (py >= bottom) py = bottom - 1;
+      yOff[r] = py * rowStride;
+    }
+    var entry = { key: key, xOff: xOff, yOff: yOff };
+    if (OFFSET_CACHE.length >= OFFSET_CACHE_MAX) OFFSET_CACHE.pop();
+    OFFSET_CACHE.unshift(entry);
+    return entry;
+  }
+
   // Try to decode a frame by sampling cell centers of `geom` inside `bbox`.
-  function tryGeometry(rgba, w, h, geom, bbox) {
+  // `dedup` (optional): { key, frame } owned by the caller. When the header of
+  // this frame (all 32 bytes, including the payload CRC field) exactly matches
+  // the last fully CRC-validated frame, return that cached frame without
+  // re-sampling the payload. Any different header still goes through full
+  // payload sampling + CRC validation.
+  function tryGeometry(rgba, w, h, geom, bbox, dedup) {
     var left = Math.round(bbox.left);
     var top = Math.round(bbox.top);
     var right = Math.round(bbox.right);
@@ -716,24 +771,13 @@
     if (bw < 8 || bh < 8) return { ok: false, reason: 'bbox-too-small' };
     if (bw < cols * 0.5 || bh < rows * 0.5) return { ok: false, reason: 'bbox-too-small' };
 
-    var rowStride = w * 4;
-    var xOff = new Int32Array(cols);
-    var yOff = new Int32Array(rows);
-    var fw = bw / cols, fh = bh / rows;
-    var c, r, px, py;
-    for (c = 0; c < cols; c++) {
-      px = Math.floor(left + (c + 0.5) * fw);
-      if (px < left) px = left; else if (px >= right) px = right - 1;
-      xOff[c] = px * 4;
-    }
-    for (r = 0; r < rows; r++) {
-      py = Math.floor(top + (r + 0.5) * fh);
-      if (py < top) py = top; else if (py >= bottom) py = bottom - 1;
-      yOff[r] = py * rowStride;
-    }
+    var offsets = getSamplingOffsets(geom, left, top, right, bottom, w, h);
+    var xOff = offsets.xOff;
+    var yOff = offsets.yOff;
+    var c, r, p;
 
     // 1) Ring check: every border cell should be black.
-    var ringDark = 0, ringTotal = 0, p;
+    var ringDark = 0, ringTotal = 0;
     var yTop = yOff[0], yBot = yOff[rows - 1];
     for (c = 0; c < cols; c++) {
       p = yTop + xOff[c];
@@ -783,6 +827,18 @@
     var bad = validateHeaderFields(hdrInfo, geom);
     if (bad) return { ok: false, reason: bad };
 
+    var headerKey = dedup ? bytesToHex(hdr) : null;
+    if (dedup && dedup.key !== null && dedup.frame && headerKey === dedup.key) {
+      return {
+        ok: true,
+        earlyDuplicate: true,
+        frame: dedup.frame,
+        geometry: geom,
+        bbox: { left: left, top: top, right: right, bottom: bottom },
+        headerKey: headerKey
+      };
+    }
+
     // 3) Payload bits: from internal cell 768, MSB-first per byte.
     var payloadLen = hdrInfo.payloadLen;
     var payload = new Uint8Array(payloadLen);
@@ -819,7 +875,8 @@
         extra2: hdrInfo.extra2
       },
       geometry: geom,
-      bbox: { left: left, top: top, right: right, bottom: bottom }
+      bbox: { left: left, top: top, right: right, bottom: bottom },
+      headerKey: headerKey
     };
   }
 
@@ -844,7 +901,7 @@
   // `hint` (optional): { geometry: name|geom, bbox: {left, top, right, bottom} }
   // from the last successful decode; tried first. On failure a full bbox +
   // geometry (coarse -> medium -> fine) search is performed.
-  function decodeFrameFromImage(rgba, w, h, hint) {
+  function decodeFrameFromImage(rgba, w, h, hint, dedup) {
     if (!rgba || !(w > 0) || !(h > 0) || rgba.length < w * h * 4) {
       return { ok: false, reason: 'invalid-image' };
     }
@@ -861,7 +918,7 @@
       if (r && reasonRank(r) > reasonRank(bestReason)) bestReason = r;
     }
     if (hintGeom && hintBbox) {
-      var hr = tryGeometry(rgba, w, h, hintGeom, hintBbox);
+      var hr = tryGeometry(rgba, w, h, hintGeom, hintBbox, dedup);
       if (hr.ok) return hr;
       note(hr.reason);
       // Ring + magic + header fields all validated at the hint location, only CRC or
@@ -881,7 +938,7 @@
     for (var ci = 0; ci < maxCands; ci++) {
       var cand = cands[ci];
       for (var k = 0; k < geoms.length; k++) {
-        var res = tryGeometry(rgba, w, h, geoms[k], cand);
+        var res = tryGeometry(rgba, w, h, geoms[k], cand, dedup);
         if (res.ok) return res;
         note(res.reason);
         if (reasonRank(res.reason) >= 4) return { ok: false, reason: bestReason };
@@ -1325,6 +1382,7 @@
   }
 
   var SCAN_INTERVAL_MS = 65;   // ~60-80ms per protocol section 5
+  var RVFC_WATCHDOG_MS = 200;  // fallback if requestVideoFrameCallback stops firing
   var UI_THROTTLE_MS = 200;    // UI refresh throttle
   var MISSING_SHOW_LIMIT = 30;
   var FPS_WINDOW_MS = 2000;
@@ -1346,6 +1404,54 @@
     if (n < 1024) return n + ' bytes';
     if (n < 1024 * 1024) return n + ' bytes (' + (n / 1024).toFixed(1) + ' KB)';
     return n + ' bytes (' + (n / 1024 / 1024).toFixed(2) + ' MB)';
+  }
+
+  // -------------------------------------------------------------------------
+  // Throughput / timing metrics (in-memory, exported as JSON via button or
+  // window.OFTGetMetrics()). Instrumentation only; does not alter protocol.
+  // -------------------------------------------------------------------------
+  function newStat() {
+    return { last: 0, total: 0, count: 0, max: 0 };
+  }
+  function recordStat(stat, value) {
+    if (!isFinite(value) || value < 0) return;
+    stat.last = value;
+    stat.total += value;
+    stat.count++;
+    if (value > stat.max) stat.max = value;
+  }
+  function summarizeStat(stat) {
+    return {
+      last: stat.last,
+      avg: stat.count ? stat.total / stat.count : 0,
+      max: stat.max,
+      count: stat.count
+    };
+  }
+  function newMetrics() {
+    return {
+      captureStartedAt: 0,
+      captureStartedWall: 0,
+      doneAt: 0,
+      doneWall: 0,
+      scans: 0,
+      decodedOk: 0,
+      bad: 0,
+      crcRejects: 0,
+      uniqueNewFrames: 0,
+      uniqueData: 0,
+      uniqueParity: 0,
+      uniqueManifest: 0,
+      recovered: 0,
+      duplicates: 0,
+      earlyDuplicateSkips: 0,
+      grabMs: newStat(),
+      decodeMs: newStat(),
+      fullDecodeMs: newStat(),
+      scanMs: newStat(),
+      scanIntervalMs: newStat(),
+      lastScanAt: 0
+    };
   }
   function geometryByCapacity(cap) {
     var names = ['coarse', 'medium', 'fine'];
@@ -1378,9 +1484,15 @@
     stream: null,
     track: null,
     scanTimer: null,
+    rvfcHandle: null,
+    useRvfc: false,
     busy: false,
     hint: null,          // last successful { geometry, bbox } for capture loop
     imageHint: null,     // last successful { geometry, bbox } for debug image input
+    dedup: { key: null, frame: null },
+    imageDedup: { key: null, frame: null },
+    uniqueTimes: [],
+    metrics: newMetrics(),
     scans: 0,
     decodedOk: 0,
     bad: 0,
@@ -1396,6 +1508,8 @@
     uiLast: 0,
     fileBusy: false
   };
+  S.useRvfc = !!(typeof video.requestVideoFrameCallback === 'function' &&
+    typeof video.cancelVideoFrameCallback === 'function');
 
   // -------------------------------------------------------------------------
   // Logs & events
@@ -1421,11 +1535,36 @@
     setText($('doneText'), '');
   }
 
+  function recordEventMetrics(ev) {
+    var m = S.metrics;
+    if (ev.type === 'data') {
+      m.uniqueNewFrames++;
+      m.uniqueData++;
+      S.uniqueTimes.push(now());
+    } else if (ev.type === 'parity') {
+      m.uniqueNewFrames++;
+      m.uniqueParity++;
+      S.uniqueTimes.push(now());
+    } else if (ev.type === 'manifest') {
+      m.uniqueNewFrames++;
+      m.uniqueManifest++;
+      S.uniqueTimes.push(now());
+    } else if (ev.type === 'recovered') {
+      m.recovered++;
+    } else if (ev.type === 'duplicate') {
+      m.duplicates++;
+    } else if (ev.type === 'done') {
+      m.doneAt = now();
+      m.doneWall = Date.now();
+    }
+  }
+
   function handleEvents(events) {
     if (!events || !events.length) return;
     for (var i = 0; i < events.length; i++) {
       var ev = events[i];
       if (!ev || !ev.type) continue;
+      recordEventMetrics(ev);
       if (ev.type === 'reset') {
         S.error = '';
         clearDone();
@@ -1491,11 +1630,23 @@
   // -------------------------------------------------------------------------
   // Capture lifecycle
   // -------------------------------------------------------------------------
-  function releaseStream() {
+  function cancelScheduledScan() {
     if (S.scanTimer) {
       clearTimeout(S.scanTimer);
       S.scanTimer = null;
     }
+    if (S.rvfcHandle !== null) {
+      try {
+        if (typeof video.cancelVideoFrameCallback === 'function') {
+          video.cancelVideoFrameCallback(S.rvfcHandle);
+        }
+      } catch (e) { /* ignore */ }
+      S.rvfcHandle = null;
+    }
+  }
+
+  function releaseStream() {
+    cancelScheduledScan();
     if (S.track) {
       try { S.track.removeEventListener('ended', onCaptureEnded); } catch (e) { /* ignore */ }
       try { S.track.stop(); } catch (e) { /* ignore */ }
@@ -1590,12 +1741,20 @@
     S.stream = stream;
     S.hint = null;
     S.imageHint = null;
+    S.dedup = { key: null, frame: null };
+    S.imageDedup = { key: null, frame: null };
+    S.uniqueTimes = [];
     S.scans = 0;
     S.decodedOk = 0;
     S.bad = 0;
     S.lastReason = '—';
     S.decodeTimes = [];
     S.captureStartedAt = now();
+    S.metrics = newMetrics();
+    S.metrics.captureStartedAt = S.captureStartedAt;
+    S.metrics.captureStartedWall = Date.now();
+    S.useRvfc = !!(typeof video.requestVideoFrameCallback === 'function' &&
+      typeof video.cancelVideoFrameCallback === 'function');
     S.captureText = 'Capturing';
     S.sizeText = 'Waiting for video…';
     if (S.done) clearDone();
@@ -1640,8 +1799,40 @@
   // Scanning loop
   // -------------------------------------------------------------------------
   function scheduleScan() {
-    if (S.scanTimer) clearTimeout(S.scanTimer);
-    S.scanTimer = setTimeout(scanTick, SCAN_INTERVAL_MS);
+    cancelScheduledScan();
+    if (!S.streaming) return;
+    var usedRvfc = false;
+    if (S.useRvfc) {
+      try {
+        S.rvfcHandle = video.requestVideoFrameCallback(onVideoFrame);
+        usedRvfc = true;
+      } catch (e) {
+        S.rvfcHandle = null;
+        S.useRvfc = false;
+      }
+    }
+    // Without rVFC this is the original fixed 65 ms timer. With rVFC it is a
+    // watchdog so scans still continue if callbacks stop (paused/frozen video).
+    S.scanTimer = setTimeout(onScanTimer, usedRvfc ? RVFC_WATCHDOG_MS : SCAN_INTERVAL_MS);
+  }
+
+  function onVideoFrame() {
+    S.rvfcHandle = null;
+    if (!S.streaming) return;
+    if (S.scanTimer) { clearTimeout(S.scanTimer); S.scanTimer = null; }
+    if (S.busy) { scheduleScan(); return; }
+    scanTick();
+  }
+
+  function onScanTimer() {
+    S.scanTimer = null;
+    if (!S.streaming) return;
+    if (S.rvfcHandle !== null) {
+      try { video.cancelVideoFrameCallback(S.rvfcHandle); } catch (e) { /* ignore */ }
+      S.rvfcHandle = null;
+    }
+    if (S.busy) { scheduleScan(); return; }
+    scanTick();
   }
 
   function scanTick() {
@@ -1649,6 +1840,7 @@
     if (!S.streaming) return;
     if (S.busy) { scheduleScan(); return; }
     S.busy = true;
+    var scanStart = now();
     try {
       var vw = video.videoWidth | 0;
       var vh = video.videoHeight | 0;
@@ -1659,28 +1851,53 @@
           canvas.width = vw;
           canvas.height = vh;
         }
+        var grabStart = now();
         ctx.drawImage(video, 0, 0, vw, vh);
         var img = ctx.getImageData(0, 0, vw, vh);
+        recordStat(S.metrics.grabMs, now() - grabStart);
         S.scans++;
+        S.metrics.scans++;
         // decodeFrameFromImage tries the hint first and automatically falls back to
         // full-image bbox + geometry detection when the hint no longer matches.
-        var res = G.decodeFrameFromImage(img.data, vw, vh, S.hint || undefined);
+        // S.dedup lets an exact repeat of the last CRC-validated frame skip payload
+        // sampling; any different header still gets full payload sampling + CRC.
+        var decodeStart = now();
+        var res = G.decodeFrameFromImage(img.data, vw, vh, S.hint || undefined, S.dedup);
+        var decodeMs = now() - decodeStart;
+        recordStat(S.metrics.decodeMs, decodeMs);
         if (res.ok) {
           S.hint = { geometry: res.geometry, bbox: res.bbox };
           S.lastGeometry = res.geometry.name;
           S.decodedOk++;
+          S.metrics.decodedOk++;
           S.decodeTimes.push(now());
+          if (res.earlyDuplicate) {
+            S.metrics.earlyDuplicateSkips++;
+          } else {
+            recordStat(S.metrics.fullDecodeMs, decodeMs);
+            S.dedup.key = res.headerKey || null;
+            S.dedup.frame = res.frame;
+          }
           S.lastReason = '—';
           handleEvents(receiver.addFrame(res.frame));
         } else {
           S.bad++;
+          S.metrics.bad++;
+          if (res.reason === 'crc') S.metrics.crcRejects++;
           S.lastReason = res.reason || 'decode-failed';
         }
       }
     } catch (err) {
       S.bad++;
+      S.metrics.bad++;
       S.lastReason = 'scan-error: ' + (err && err.message ? err.message : String(err));
     } finally {
+      var scanEnd = now();
+      recordStat(S.metrics.scanMs, scanEnd - scanStart);
+      if (S.metrics.lastScanAt > 0) {
+        recordStat(S.metrics.scanIntervalMs, scanStart - S.metrics.lastScanAt);
+      }
+      S.metrics.lastScanAt = scanStart;
       S.busy = false;
     }
     renderUI(false);
@@ -1737,11 +1954,15 @@
         }
         var img = fileCtx.getImageData(0, 0, w, h);
         S.scans++;
-        var res = G.decodeFrameFromImage(img.data, w, h, S.imageHint || undefined);
+        var res = G.decodeFrameFromImage(img.data, w, h, S.imageHint || undefined, S.imageDedup);
         if (res.ok) {
           S.imageHint = { geometry: res.geometry, bbox: res.bbox };
           S.lastGeometry = res.geometry.name;
           S.decodedOk++;
+          if (!res.earlyDuplicate) {
+            S.imageDedup.key = res.headerKey || null;
+            S.imageDedup.frame = res.frame;
+          }
           S.lastReason = '—';
           okCount++;
           handleEvents(receiver.addFrame(res.frame));
@@ -1796,6 +2017,33 @@
     setText($('stDup'), p.duplicates + ' / ' + p.parityReceived);
     setText($('stRecovered'), p.recovered);
     setText($('stLastReason'), S.lastReason || '—');
+
+    // Unique new frame rate (sliding window; duplicates and header-only early
+    // dedup repeats do not count as unique frames).
+    var uCutoff = t - FPS_WINDOW_MS;
+    while (S.uniqueTimes.length && S.uniqueTimes[0] < uCutoff) S.uniqueTimes.shift();
+    var uniqueFps = 0;
+    if (S.uniqueTimes.length) {
+      var uSpan = FPS_WINDOW_MS;
+      if (S.captureStartedAt) {
+        var uElapsed = t - S.captureStartedAt;
+        if (uElapsed < FPS_WINDOW_MS) uSpan = Math.max(uElapsed, 500);
+      }
+      uniqueFps = S.uniqueTimes.length * 1000 / uSpan;
+    }
+    var m = S.metrics;
+    setText($('stUnique'), m.uniqueNewFrames + ' frames (' + uniqueFps.toFixed(1) + ' fps)');
+    setText($('stCrc'), m.crcRejects + ' / ' + Math.max(0, m.bad - m.crcRejects));
+    setText($('stScanMs'), m.scanMs.count
+      ? (m.scanMs.last.toFixed(1) + ' / ' + (m.scanMs.total / m.scanMs.count).toFixed(1) + ' ms')
+      : '—');
+    var timingText = '—';
+    if (S.captureStartedAt) {
+      var elapsedText = ((t - S.captureStartedAt) / 1000).toFixed(1) + ' s';
+      var doneText = m.doneAt ? ((m.doneAt - S.captureStartedAt) / 1000).toFixed(2) + ' s' : '—';
+      timingText = elapsedText + ' / ' + doneText;
+    }
+    setText($('stTiming'), timingText);
 
     // Progress
     var total = p.total || 0;
@@ -1878,6 +2126,80 @@
     }
   }
 
+  function metricsSnapshot() {
+    var m = S.metrics;
+    var t = now();
+    var elapsedMs = S.captureStartedAt ? Math.max(0, t - S.captureStartedAt) : 0;
+    var completedMs = (m.doneAt && S.captureStartedAt)
+      ? Math.max(0, m.doneAt - S.captureStartedAt)
+      : null;
+    var p = receiver.progress();
+    var uniqueRate = elapsedMs > 0 ? m.uniqueNewFrames * 1000 / elapsedMs : 0;
+    var decodeRate = elapsedMs > 0 ? m.decodedOk * 1000 / elapsedMs : 0;
+    return {
+      captureStartedWall: m.captureStartedWall || null,
+      doneWall: m.doneWall || null,
+      elapsedMs: elapsedMs,
+      completedMs: completedMs,
+      scheduler: S.useRvfc ? 'requestVideoFrameCallback+watchdog' : 'setTimeout',
+      scans: S.scans,
+      decodedOk: S.decodedOk,
+      bad: S.bad,
+      crcRejects: m.crcRejects,
+      otherFailures: Math.max(0, m.bad - m.crcRejects),
+      uniqueNewFrames: m.uniqueNewFrames,
+      uniqueData: m.uniqueData,
+      uniqueParity: m.uniqueParity,
+      uniqueManifest: m.uniqueManifest,
+      recovered: p.recovered,
+      duplicates: p.duplicates,
+      earlyDuplicateSkips: m.earlyDuplicateSkips,
+      uniqueFrameRateFps: uniqueRate,
+      decodeRateFps: decodeRate,
+      grabMs: summarizeStat(m.grabMs),
+      decodeMs: summarizeStat(m.decodeMs),
+      fullDecodeMs: summarizeStat(m.fullDecodeMs),
+      scanMs: summarizeStat(m.scanMs),
+      scanIntervalMs: summarizeStat(m.scanIntervalMs),
+      captureSize: S.sizeText,
+      geometry: p.geometry || (S.lastGeometry !== '—' ? S.lastGeometry : null),
+      lastReason: S.lastReason,
+      progress: {
+        transferId: p.transferId,
+        totalFrames: p.total,
+        received: p.received,
+        parityReceived: p.parityReceived,
+        complete: p.complete,
+        fileSize: p.fileSize,
+        capacity: p.capacity,
+        sha256: p.sha256,
+        error: p.error
+      }
+    };
+  }
+
+  function exportMetrics() {
+    var json = JSON.stringify(metricsSnapshot(), null, 2);
+    var url = null;
+    try {
+      var blob = new Blob([json], { type: 'application/json' });
+      url = URL.createObjectURL(blob);
+      var a = document.createElement('a');
+      a.href = url;
+      a.download = 'receiver-metrics.json';
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    } catch (e) {
+      pushLog('Metrics export failed: ' + (e && e.message ? e.message : String(e)));
+    }
+    if (url) {
+      setTimeout(function () { try { URL.revokeObjectURL(url); } catch (e) { /* ignore */ } }, 1000);
+    }
+    return json;
+  }
+
   // -------------------------------------------------------------------------
   // Reset & controls
   // -------------------------------------------------------------------------
@@ -1885,12 +2207,18 @@
     receiver.reset();
     S.hint = null;
     S.imageHint = null;
+    S.dedup = { key: null, frame: null };
+    S.imageDedup = { key: null, frame: null };
+    S.uniqueTimes = [];
     S.scans = 0;
     S.decodedOk = 0;
     S.bad = 0;
     S.lastReason = '—';
     S.decodeTimes = [];
     S.captureStartedAt = now();
+    S.metrics = newMetrics();
+    S.metrics.captureStartedAt = S.captureStartedAt;
+    S.metrics.captureStartedWall = Date.now();
     S.lastGeometry = '—';
     S.error = '';
     S.fileBusy = false;
@@ -1904,6 +2232,9 @@
   $('btnStart').addEventListener('click', function () { startCapture(); });
   $('btnStop').addEventListener('click', function () { if (S.streaming) stopCaptureInternal('Stopped'); });
   $('btnReset').addEventListener('click', function () { resetAll(); });
+  $('btnMetrics').addEventListener('click', function () { exportMetrics(); });
+  window.OFTGetMetrics = metricsSnapshot;
+  window.OFTExportMetrics = exportMetrics;
   $('fileInput').addEventListener('change', function (ev) {
     var files = ev.target.files;
     processImageFiles(files).then(function () {

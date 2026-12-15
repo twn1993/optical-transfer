@@ -83,7 +83,9 @@ impl Manifest {
         sha256.copy_from_slice(&payload[16..48]);
         let name_len = u16::from_be_bytes(payload[48..50].try_into().unwrap()) as usize;
         if name_len > MAX_NAME_BYTES {
-            return Err(format!("manifest name_len {name_len} exceeds {MAX_NAME_BYTES}"));
+            return Err(format!(
+                "manifest name_len {name_len} exceeds {MAX_NAME_BYTES}"
+            ));
         }
         if MANIFEST_FIXED_LEN + name_len != payload.len() {
             return Err(format!(

@@ -80,11 +80,7 @@ pub fn get_cell_bit(packed: &[u8], cell: usize) -> u8 {
 /// - Header bit `hb` (0..255) occupies cells `3*hb, 3*hb+1, 3*hb+2`.
 /// - Payload bit `pb = p*8 + (7-j)` occupies cell `768 + pb`.
 /// - Remaining cells are zero.
-pub fn build_packed_frame(
-    grid: Grid,
-    header: &Header,
-    payload: &[u8],
-) -> Result<Vec<u8>, String> {
+pub fn build_packed_frame(grid: Grid, header: &Header, payload: &[u8]) -> Result<Vec<u8>, String> {
     let capacity = grid.capacity();
     if payload.len() > capacity {
         return Err(format!(
@@ -116,15 +112,11 @@ pub fn build_packed_frame(
         set_cell_bit(&mut packed, base + 2, bit);
     }
 
-    for (p, &byte) in payload.iter().enumerate() {
-        for j in 0..8 {
-            let bit = (byte >> (7 - j)) & 1;
-            if bit != 0 {
-                let cell = HEADER_CELLS + p * 8 + j;
-                set_cell_bit(&mut packed, cell, 1);
-            }
-        }
-    }
+    // The header occupies exactly cells 0..HEADER_CELLS (768 cells = 96
+    // bytes), and the payload bit order (MSB-first per byte) matches the
+    // packed byte layout, so payload bytes can be copied directly.
+    let payload_start = HEADER_CELLS / 8;
+    packed[payload_start..payload_start + payload.len()].copy_from_slice(payload);
     Ok(packed)
 }
 
@@ -149,9 +141,9 @@ pub fn decode_header_bytes(grid: Grid, packed: &[u8]) -> Result<[u8; HEADER_BYTE
     let mut out = [0u8; HEADER_BYTES];
     for bit_index in 0..HEADER_BIT_COUNT {
         let base = bit_index * 3;
-        let ones = get_cell_bit(packed, base) as u8
-            + get_cell_bit(packed, base + 1) as u8
-            + get_cell_bit(packed, base + 2) as u8;
+        let ones = get_cell_bit(packed, base)
+            + get_cell_bit(packed, base + 1)
+            + get_cell_bit(packed, base + 2);
         if ones >= 2 {
             out[bit_index >> 3] |= 1 << (7 - (bit_index & 7));
         }
@@ -314,4 +306,161 @@ pub fn compute_parity(capacity: usize, frames: &[&[u8]]) -> Result<Vec<u8>, Stri
         xor_into(&mut out, frame);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::manifest::Manifest;
+
+    /// Original bit-by-bit payload writer kept as the layout reference.
+    fn reference_build_packed_frame(grid: Grid, header: &Header, payload: &[u8]) -> Vec<u8> {
+        assert!(payload.len() <= grid.capacity());
+        let mut packed = vec![0u8; grid.packed_bytes()];
+        let hb = header.bytes_with_crc(payload);
+        for bit_index in 0..HEADER_BIT_COUNT {
+            let bit = (hb[bit_index >> 3] >> (7 - (bit_index & 7))) & 1;
+            let base = bit_index * 3;
+            set_cell_bit(&mut packed, base, bit);
+            set_cell_bit(&mut packed, base + 1, bit);
+            set_cell_bit(&mut packed, base + 2, bit);
+        }
+        for (p, &byte) in payload.iter().enumerate() {
+            for j in 0..8 {
+                let bit = (byte >> (7 - j)) & 1;
+                if bit != 0 {
+                    set_cell_bit(&mut packed, HEADER_CELLS + p * 8 + j, 1);
+                }
+            }
+        }
+        packed
+    }
+
+    fn pattern(len: usize) -> Vec<u8> {
+        (0..len).map(|i| ((i * 37 + 11) ^ (i >> 3)) as u8).collect()
+    }
+
+    fn header(frame_type: u8, payload_len: usize) -> Header {
+        Header {
+            frame_type,
+            transfer_id: 0x1234_5678,
+            frame_index: 0,
+            total_frames: 1,
+            payload_len: payload_len as u32,
+            extra1: 0,
+            extra2: 0,
+        }
+    }
+
+    #[test]
+    fn byte_copy_matches_reference_bit_layout() {
+        for grid in Grid::ALL {
+            let cap = grid.capacity();
+            let lengths = [0usize, 1, 7, 32, cap - 1, cap];
+            for len in lengths {
+                let payload = pattern(len);
+                let hdr = header(TYPE_DATA, len);
+                let got = build_packed_frame(grid, &hdr, &payload).unwrap();
+                let want = reference_build_packed_frame(grid, &hdr, &payload);
+                assert_eq!(got, want, "grid {} len {len}", grid.name());
+
+                // Payload bytes are copied verbatim at cell 768 / byte 96.
+                let start = HEADER_CELLS / 8;
+                assert_eq!(start, 96);
+                assert_eq!(&got[start..start + len], &payload[..]);
+                assert!(got[start + len..].iter().all(|&b| b == 0));
+            }
+        }
+    }
+
+    #[test]
+    fn roundtrip_data_manifest_and_parity() {
+        for grid in Grid::ALL {
+            let cap = grid.capacity();
+
+            // DATA: full non-final capacity payload.
+            let mut data_hdr = header(TYPE_DATA, cap);
+            data_hdr.total_frames = 2;
+            data_hdr.frame_index = 0;
+            let data = pattern(cap);
+            let packed = build_packed_frame(grid, &data_hdr, &data).unwrap();
+            let decoded = decode_packed_frame(grid, &packed).unwrap();
+            assert_eq!(decoded.header, data_hdr);
+            assert_eq!(decoded.payload, data);
+
+            // DATA: short final payload.
+            let short = pattern(13);
+            let mut short_hdr = header(TYPE_DATA, short.len());
+            short_hdr.total_frames = 2;
+            short_hdr.frame_index = 1;
+            let packed = build_packed_frame(grid, &short_hdr, &short).unwrap();
+            let decoded = decode_packed_frame(grid, &packed).unwrap();
+            assert_eq!(decoded.header, short_hdr);
+            assert_eq!(decoded.payload, short);
+
+            // MANIFEST: uses a valid manifest payload.
+            let manifest = Manifest {
+                file_size: 12345,
+                data_frames: 1,
+                capacity: cap as u32,
+                sha256: [0x5A; 32],
+                name: "sample.bin".to_string(),
+            };
+            let manifest_payload = manifest.encode().unwrap();
+            let mut manifest_hdr = header(TYPE_MANIFEST, manifest_payload.len());
+            manifest_hdr.total_frames = 1;
+            let packed = build_packed_frame(grid, &manifest_hdr, &manifest_payload).unwrap();
+            let decoded = decode_packed_frame(grid, &packed).unwrap();
+            assert_eq!(decoded.header, manifest_hdr);
+            assert_eq!(decoded.payload, manifest_payload);
+
+            // PARITY: full capacity payload with group extras.
+            let parity = pattern(cap);
+            let mut parity_hdr = header(TYPE_PARITY, cap);
+            parity_hdr.total_frames = 1;
+            parity_hdr.extra1 = 0;
+            parity_hdr.extra2 = 1;
+            let packed = build_packed_frame(grid, &parity_hdr, &parity).unwrap();
+            let decoded = decode_packed_frame(grid, &packed).unwrap();
+            assert_eq!(decoded.header, parity_hdr);
+            assert_eq!(decoded.payload, parity);
+        }
+    }
+
+    #[test]
+    fn corrupt_payload_is_rejected_by_crc() {
+        let grid = Grid::Coarse;
+        let payload = pattern(64);
+        let hdr = header(TYPE_DATA, payload.len());
+        let mut packed = build_packed_frame(grid, &hdr, &payload).unwrap();
+        let start = HEADER_CELLS / 8;
+        packed[start] ^= 0x01;
+        let err = decode_packed_frame(grid, &packed).unwrap_err();
+        assert!(err.contains("crc32c mismatch"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn rejects_invalid_payload_lengths_and_type() {
+        let grid = Grid::Coarse;
+        let cap = grid.capacity();
+        let oversized = pattern(cap + 1);
+        let hdr = header(TYPE_DATA, cap + 1);
+        assert!(build_packed_frame(grid, &hdr, &oversized).is_err());
+
+        let payload = pattern(8);
+        let mut hdr = header(TYPE_DATA, 7);
+        assert!(build_packed_frame(grid, &hdr, &payload).is_err());
+        hdr.payload_len = 8;
+        hdr.frame_type = 9;
+        assert!(build_packed_frame(grid, &hdr, &payload).is_err());
+    }
+
+    #[test]
+    fn capacity_fits_packed_buffer_for_all_grids() {
+        for grid in Grid::ALL {
+            let start = HEADER_CELLS / 8;
+            assert!(start + grid.capacity() <= grid.packed_bytes());
+            assert_eq!(grid.capacity(), (grid.inner_cells() - HEADER_CELLS) / 8);
+        }
+    }
 }

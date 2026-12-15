@@ -4,9 +4,9 @@
 //! callers expand the topic they need (for example `--help parameters`).
 
 use optical_encode_grid::encode::{
-    encode_file, validate_options, EncodeOptions, DEFAULT_INTERVAL_MS, DEFAULT_MANIFEST_EVERY,
-    DEFAULT_PARITY_GROUP, DEFAULT_STARTUP_MS, MAX_INTERVAL_MS, MAX_PARITY_GROUP, MAX_PNG_SCALE,
-    MAX_STARTUP_MS, MIN_INTERVAL_MS, MIN_STARTUP_MS,
+    encode_file, validate_options, EncodeOptions, DEFAULT_INTERLEAVE_GROUPS, DEFAULT_INTERVAL_MS,
+    DEFAULT_MANIFEST_EVERY, DEFAULT_PARITY_GROUP, DEFAULT_STARTUP_MS, MAX_INTERLEAVE_GROUPS,
+    MAX_INTERVAL_MS, MAX_PARITY_GROUP, MAX_PNG_SCALE, MAX_STARTUP_MS, MIN_INTERVAL_MS,
 };
 use optical_encode_grid::geometry::Grid;
 use std::ffi::OsString;
@@ -80,6 +80,10 @@ HELP TOPIC: principles
      all data frames in a group (short frames zero-padded). If exactly one
      frame of a group is missing, the receiver can rebuild it. If two or more
      are missing, the group must wait for a later loop.
+   - Optional cross-group interleaving (--interleave-groups K, default 1=off):
+     DATA frames of K consecutive parity groups are sent round-robin within a
+     block so adjacent DATA frames belong to different groups. Frame contents
+     and the receiver protocol are unchanged.
 
 5. TRANSMISSION MODEL
    Frames loop continuously. There is no back-channel: the sender does not
@@ -158,6 +162,16 @@ OPTIONS - RELIABILITY / LAYOUT:
       manifest, at the cost of extra manifest frames. For example, N=16 adds
       about 4% overhead compared with the default N=64.
 
+  --interleave-groups <K>                        (default: 1 = off; 1..=16)
+      Opt-in cross-group interleaving of DATA frames for burst-loss resilience.
+      K=1 keeps the existing sequential order unchanged. With K>=2 (requires
+      --parity-group > 0), DATA frames of K consecutive parity groups are sent
+      round-robin in a block, then the block's PARITY frames are sent. Adjacent
+      DATA frames then belong to different parity groups, so a short burst of
+      missed frames spreads over several groups. Frame format, frame counts,
+      manifest placement and the receiver are unchanged; PARITY frames keep
+      their group first/count fields.
+
 OPTIONS - DEBUG / TESTING:
   --png-frames
       Also write each frame as an integer-scaled RGB8 PNG under <out>/png/.
@@ -176,6 +190,7 @@ OTHER:
 
 DEFAULTS SUMMARY:
   grid=medium  interval=120  startup-ms=1200  parity-group=8  manifest-every=64
+  interleave-groups=1
 ";
 
 const HELP_USAGE: &str = "\
@@ -261,6 +276,10 @@ optical-encode-grid --input /tmp/file20m.bin --out ./out_20mb_fast \\
 optical-encode-grid --input /tmp/file20m.bin --out ./out_20mb_manifest \\
   --grid fine --interval 200 --manifest-every 16
 
+# Opt-in cross-group interleaving (burst-loss resilience; default off):
+optical-encode-grid --input /tmp/file20m.bin --out ./out_20mb_interleaved \\
+  --grid fine --interval 120 --parity-group 8 --interleave-groups 2
+
 # Small regression test with PNG frames (for the image-file decoder path):
 optical-encode-grid --input /tmp/test.bin --out ./out_png_test \\
   --grid medium --png-frames
@@ -303,6 +322,9 @@ Symptom: Many missing frames, low progress in the first pass.
   - Increase --interval (250-300 ms) and/or --startup-ms.
   - Keep --parity-group 8 (do not set 0) so single missing frames can be
     recovered immediately.
+  - For short bursts of consecutive missed frames, try opt-in interleaving:
+    --interleave-groups 2 (requires --parity-group > 0). Adjacent DATA frames
+    then belong to different parity groups.
   - Reduce --manifest-every (for example 16) if the manifest is often missed.
   - Wait for the next loop: playback is cyclic; parity and later passes fill
     the gaps.
@@ -385,6 +407,7 @@ fn parse_args(args: Vec<OsString>) -> Result<ParseOutcome, String> {
     let mut startup_ms = DEFAULT_STARTUP_MS;
     let mut parity_group = DEFAULT_PARITY_GROUP;
     let mut manifest_every = DEFAULT_MANIFEST_EVERY;
+    let mut interleave_groups = DEFAULT_INTERLEAVE_GROUPS;
     let mut png_frames = false;
     let mut png_scale: Option<u32> = None;
 
@@ -398,7 +421,11 @@ fn parse_args(args: Vec<OsString>) -> Result<ParseOutcome, String> {
             }
             s if s.starts_with("--help=") => {
                 let topic = &s["--help=".len()..];
-                let topic = if topic.is_empty() { None } else { Some(topic.to_string()) };
+                let topic = if topic.is_empty() {
+                    None
+                } else {
+                    Some(topic.to_string())
+                };
                 return Ok(ParseOutcome::Help(topic));
             }
             "-V" | "--version" => return Ok(ParseOutcome::Version),
@@ -457,6 +484,13 @@ fn parse_args(args: Vec<OsString>) -> Result<ParseOutcome, String> {
                 let s = v.to_string_lossy();
                 manifest_every = parse_u32("--manifest-every", &s)?;
             }
+            "--interleave-groups" => {
+                let v = iter
+                    .next()
+                    .ok_or_else(|| "--interleave-groups requires a value (1..=16)".to_string())?;
+                let s = v.to_string_lossy();
+                interleave_groups = parse_u32("--interleave-groups", &s)?;
+            }
             "--png-frames" => {
                 png_frames = true;
             }
@@ -486,6 +520,7 @@ fn parse_args(args: Vec<OsString>) -> Result<ParseOutcome, String> {
         startup_ms,
         parity_group,
         manifest_every,
+        interleave_groups,
         png_frames,
         png_scale,
     };
@@ -493,18 +528,25 @@ fn parse_args(args: Vec<OsString>) -> Result<ParseOutcome, String> {
     if options.interval_ms < MIN_INTERVAL_MS || options.interval_ms > MAX_INTERVAL_MS {
         unreachable!();
     }
-    if options.startup_ms < MIN_STARTUP_MS || options.startup_ms > MAX_STARTUP_MS {
+    if options.startup_ms > MAX_STARTUP_MS {
         unreachable!();
     }
     if options.parity_group > MAX_PARITY_GROUP {
         unreachable!();
     }
+    if !(1..=MAX_INTERLEAVE_GROUPS).contains(&options.interleave_groups) {
+        unreachable!();
+    }
     if let Some(s) = options.png_scale {
-        if s < 1 || s > MAX_PNG_SCALE {
+        if !(1..=MAX_PNG_SCALE).contains(&s) {
             unreachable!();
         }
     }
-    Ok(ParseOutcome::Run(Cli { input, out, options }))
+    Ok(ParseOutcome::Run(Cli {
+        input,
+        out,
+        options,
+    }))
 }
 
 fn main() -> ExitCode {
@@ -545,6 +587,9 @@ fn main() -> ExitCode {
                 println!("parity_frames: {}", r.parity_frames);
                 println!("manifests: {}", r.manifests);
                 println!("total_frames: {}", r.total_frames);
+                if r.interleave_groups > 1 {
+                    println!("interleave_groups: {}", r.interleave_groups);
+                }
                 println!("interval_ms: {}", r.interval_ms);
                 println!("startup_ms: {}", r.startup_ms);
                 println!("out_dir: {}", r.out_dir.display());
