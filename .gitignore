@@ -1,0 +1,5 @@
+/encoder/target/
+/out*/
+*.part
+.DS_Store
+Thumbs.db

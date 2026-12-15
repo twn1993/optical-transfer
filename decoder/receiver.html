@@ -1,0 +1,1932 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Grid High-Speed Optical Transfer · Receiver (Screen Pixel Grid Recognition)</title>
+<style>
+  :root {
+    --bg: #f2f5f9;
+    --card: #ffffff;
+    --text: #1c2733;
+    --muted: #64748b;
+    --border: #dbe3ec;
+    --primary: #1f6feb;
+    --primary-dark: #1558c0;
+    --success: #157347;
+    --success-bg: #e8f5ee;
+    --error: #b42318;
+    --error-bg: #fdecea;
+    --warn: #8a5a00;
+    --warn-bg: #fff6e0;
+    --bar-bg: #e5ebf3;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+    font-size: 15px;
+    line-height: 1.55;
+    padding: 24px 16px 48px;
+  }
+  .app { max-width: 980px; margin: 0 auto; }
+  header { margin-bottom: 18px; }
+  h1 { font-size: 24px; margin: 0 0 4px; letter-spacing: 0.2px; }
+  .sub { margin: 0; color: var(--muted); font-size: 14px; }
+  .panel {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 16px 18px;
+    margin-bottom: 14px;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  }
+  h2 { font-size: 16px; margin: 0 0 10px; }
+  .controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  .btn-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  button {
+    font: inherit;
+    border-radius: 8px;
+    padding: 9px 16px;
+    border: 1px solid transparent;
+    cursor: pointer;
+    transition: background 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+  }
+  button:disabled { opacity: 0.55; cursor: not-allowed; }
+  button.primary { background: var(--primary); color: #fff; font-weight: 600; }
+  button.primary:hover:not(:disabled) { background: var(--primary-dark); }
+  button.secondary { background: #fff; color: var(--text); border-color: var(--border); }
+  button.secondary:hover:not(:disabled) { background: #f4f7fb; }
+  .file-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 12px; }
+  .file-label { font-size: 14px; color: var(--muted); }
+  input[type=file] { font-size: 13px; max-width: 100%; }
+  .hint {
+    margin: 12px 0 0;
+    font-size: 13px;
+    color: var(--muted);
+    background: #f7f9fc;
+    border: 1px dashed var(--border);
+    border-radius: 8px;
+    padding: 8px 10px;
+  }
+  .hint.warn { color: var(--warn); background: var(--warn-bg); border-color: #f0d48a; }
+  .grid-stats {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 8px 18px;
+  }
+  .grid-stats > div { display: flex; flex-direction: column; min-width: 0; }
+  .label { font-size: 12px; color: var(--muted); }
+  .val { font-size: 14px; word-break: break-all; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; font-size: 13px; }
+  .progress {
+    height: 14px;
+    background: var(--bar-bg);
+    border-radius: 7px;
+    overflow: hidden;
+    margin-bottom: 8px;
+  }
+  .bar {
+    height: 100%;
+    width: 0%;
+    background: linear-gradient(90deg, #2f81f7, #1f6feb);
+    border-radius: 7px;
+    transition: width 0.15s ease;
+  }
+  .bar.done { background: linear-gradient(90deg, #2da44e, #157347); }
+  .progress-text { font-size: 14px; margin-bottom: 8px; }
+  .sub-block { margin-top: 4px; }
+  .error-card { border-color: #f3b6b0; background: var(--error-bg); }
+  .error-text { color: var(--error); font-weight: 600; word-break: break-word; }
+  .done-card { border-color: #a9dab8; background: var(--success-bg); }
+  .done-text { color: var(--success); font-weight: 600; word-break: break-word; margin-bottom: 10px; }
+  .dl-btn {
+    display: inline-block;
+    background: var(--success);
+    color: #fff;
+    text-decoration: none;
+    font-weight: 600;
+    border-radius: 8px;
+    padding: 9px 18px;
+  }
+  .dl-btn:hover { background: #115c38; }
+  .log {
+    max-height: 190px;
+    overflow: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+    background: #f7f9fc;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 10px;
+    color: #334155;
+    line-height: 1.5;
+  }
+  /* Offscreen capture element: must stay renderable (NOT display:none). */
+  #video {
+    position: fixed;
+    left: -10000px;
+    top: 0;
+    width: 320px;
+    height: 180px;
+    opacity: 0;
+    pointer-events: none;
+  }
+  #canvas, #fileCanvas { display: none; }
+  .footer-note { margin-top: 6px; font-size: 12px; color: var(--muted); }
+  .badge {
+    display: inline-block;
+    padding: 1px 8px;
+    border-radius: 999px;
+    font-size: 12px;
+    background: #eef4ff;
+    color: #1d4ed8;
+    margin-left: 6px;
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <h1>Grid High-Speed Optical Transfer · Receiver</h1>
+    <p class="sub">Captures the black-and-white pixel grid directly from a screen or window (no camera, no jsQR), auto-detects the coarse / medium / fine preset, verifies every frame with CRC32C, and supports XOR parity recovery and SHA-256 integrity verification.</p>
+  </header>
+
+  <section class="panel">
+    <div class="btn-row">
+      <button id="btnStart" class="primary" type="button">Select screen/window and start recognition</button>
+      <button id="btnStop" class="secondary" type="button" disabled>Stop capture</button>
+      <button id="btnReset" class="secondary" type="button">Reset receiver</button>
+    </div>
+    <div class="file-row">
+      <label class="file-label" for="fileInput">Debug: choose PNG/JPG image frames</label>
+      <input id="fileInput" type="file" accept="image/*" multiple>
+      <span id="fileStatus" class="muted mono"></span>
+    </div>
+    <p id="envHint" class="hint">Checking screen capture environment…</p>
+    <div id="globalError" class="error-text" hidden></div>
+    <video id="video" playsinline muted autoplay></video>
+    <canvas id="canvas" width="2" height="2"></canvas>
+    <canvas id="fileCanvas" width="2" height="2"></canvas>
+  </section>
+
+  <section class="panel">
+    <h2>Capture &amp; Decode</h2>
+    <div class="grid-stats">
+      <div><span class="label">Capture status</span><span id="stCapture" class="val">Not started</span></div>
+      <div><span class="label">Capture size / current grid preset</span><span id="stSize" class="val">—</span></div>
+      <div><span class="label">Decode rate</span><span id="stFps" class="val">0.0 fps</span></div>
+      <div><span class="label">Frames scanned</span><span id="stScans" class="val">0</span></div>
+      <div><span class="label">Decoded frames / bad frames</span><span id="stDecoded" class="val">0 / 0</span></div>
+      <div><span class="label">Duplicate frames / parity groups</span><span id="stDup" class="val">0 / 0</span></div>
+      <div><span class="label">Frames recovered by parity</span><span id="stRecovered" class="val">0</span></div>
+      <div><span class="label">Last failure reason</span><span id="stLastReason" class="val mono">—</span></div>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>Receive Progress <span id="stGeomBadge" class="badge" hidden></span></h2>
+    <div class="progress"><div id="bar" class="bar"></div></div>
+    <div id="stProgressText" class="progress-text">Waiting for frames…</div>
+    <div class="sub-block">
+      <span class="label">Missing frame numbers (up to 30 shown)</span>
+      <div id="stMissing" class="mono">—</div>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>MANIFEST File Info</h2>
+    <div class="grid-stats">
+      <div><span class="label">File name</span><span id="mfName" class="val mono">—</span></div>
+      <div><span class="label">File size</span><span id="mfSize" class="val">—</span></div>
+      <div><span class="label">Transfer ID</span><span id="mfTransfer" class="val mono">—</span></div>
+      <div><span class="label">First 16 hex chars of SHA-256</span><span id="mfSha" class="val mono">—</span></div>
+      <div><span class="label">Data frames / capacity</span><span id="mfFrames" class="val">—</span></div>
+      <div><span class="label">Encoded preset (inferred from capacity)</span><span id="mfCap" class="val">—</span></div>
+    </div>
+  </section>
+
+  <section id="errorCard" class="panel error-card" hidden>
+    <h2>Error</h2>
+    <div id="errorText" class="error-text"></div>
+  </section>
+
+  <section id="doneCard" class="panel done-card" hidden>
+    <h2>Transfer Complete</h2>
+    <div id="doneText" class="done-text"></div>
+    <div class="btn-row">
+      <a id="btnDownload" class="dl-btn" href="#" download="received.bin">Download file</a>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>Recent Events</h2>
+    <div id="eventLog" class="mono log">—</div>
+    <p class="footer-note">All processing happens locally in the browser; no external network access. Dynamic content is written only through textContent.</p>
+  </section>
+</div>
+
+<script>
+/* Optical Transfer Grid protocol (v2, screen-capture high-speed) - decoder side.
+ * UMD: works as a plain browser <script> (global OFTGrid) and via Node require().
+ * No DOM / window / crypto.subtle / atob / Buffer dependencies; pure JS.
+ *
+ * Exports:
+ *   GRID_GEOMETRIES, crc32c, sha256Bytes, sha256Hex, bytesToHex,
+ *   findGridBbox, decodeFrameFromImage, createReceiver, sanitizeFileName
+ */
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) {
+    module.exports = factory();
+  } else {
+    root.OFTGrid = factory();
+  }
+})(typeof self !== 'undefined' ? self : this, function () {
+  'use strict';
+
+  // ---------------------------------------------------------------------------
+  // Geometry constants (must match the encoder geometry presets)
+  // ---------------------------------------------------------------------------
+  var GRID_GEOMETRIES = {
+    coarse: {
+      name: 'coarse',
+      cols: 472,
+      rows: 262,
+      Iw: 470,
+      Ih: 260,
+      cells: 470 * 260,       // 122200 internal cells
+      headerCells: 768,
+      capacity: 15179          // floor((470*260 - 768) / 8)
+    },
+    medium: {
+      name: 'medium',
+      cols: 629,
+      rows: 349,
+      Iw: 627,
+      Ih: 347,
+      cells: 627 * 347,       // 217569
+      headerCells: 768,
+      capacity: 27100          // floor((627*347 - 768) / 8)
+    },
+    fine: {
+      name: 'fine',
+      cols: 944,
+      rows: 524,
+      Iw: 942,
+      Ih: 522,
+      cells: 942 * 522,       // 491724
+      headerCells: 768,
+      capacity: 61369          // floor((942*522 - 768) / 8)
+    }
+  };
+  var GEOMETRY_ORDER = ['coarse', 'medium', 'fine'];
+  var HEADER_BYTES = 32;
+
+  // ---------------------------------------------------------------------------
+  // CRC32C (Castagnoli, reflected poly 0x82F63B78), init 0xFFFFFFFF, xorout 0xFFFFFFFF
+  // ---------------------------------------------------------------------------
+  var CRC32C_TABLE = (function () {
+    var t = new Uint32Array(256);
+    for (var n = 0; n < 256; n++) {
+      var c = n;
+      for (var k = 0; k < 8; k++) {
+        c = (c & 1) ? (0x82F63B78 ^ (c >>> 1)) : (c >>> 1);
+      }
+      t[n] = c >>> 0;
+    }
+    return t;
+  })();
+
+  function crc32cUpdate(c, bytes, offset, length) {
+    c = c >>> 0;
+    var end = offset + length;
+    for (var i = offset; i < end; i++) {
+      c = (CRC32C_TABLE[(c ^ bytes[i]) & 0xFF] ^ (c >>> 8)) >>> 0;
+    }
+    return c >>> 0;
+  }
+
+  function crc32c(bytes, offset, length) {
+    if (!bytes || typeof bytes.length !== 'number') return 0;
+    offset = offset || 0;
+    if (length === undefined) length = bytes.length - offset;
+    if (length <= 0) return 0;
+    var c = 0xFFFFFFFF;
+    c = crc32cUpdate(c, bytes, offset, length);
+    return (c ^ 0xFFFFFFFF) >>> 0;
+  }
+
+  // ---------------------------------------------------------------------------
+  // SHA-256 (pure JS, synchronous)
+  // ---------------------------------------------------------------------------
+  var SHA256_K = new Uint32Array([
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+  ]);
+
+  function rotr(x, n) {
+    return (x >>> n) | (x << (32 - n));
+  }
+
+  function sha256Bytes(input) {
+    var bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+    var len = bytes.length;
+    // pad length to multiple of 64: message + 0x80 + zeros + 8-byte big-endian bit length
+    var padLen = ((len + 9 + 63) & ~63);
+    var buf = new Uint8Array(padLen);
+    buf.set(bytes);
+    buf[len] = 0x80;
+    var bitLenHi = Math.floor(len / 0x20000000) >>> 0;
+    var bitLenLo = (len << 3) >>> 0;
+    buf[padLen - 8] = (bitLenHi >>> 24) & 0xFF;
+    buf[padLen - 7] = (bitLenHi >>> 16) & 0xFF;
+    buf[padLen - 6] = (bitLenHi >>> 8) & 0xFF;
+    buf[padLen - 5] = bitLenHi & 0xFF;
+    buf[padLen - 4] = (bitLenLo >>> 24) & 0xFF;
+    buf[padLen - 3] = (bitLenLo >>> 16) & 0xFF;
+    buf[padLen - 2] = (bitLenLo >>> 8) & 0xFF;
+    buf[padLen - 1] = bitLenLo & 0xFF;
+
+    var h0 = 0x6a09e667, h1 = 0xbb67ae85, h2 = 0x3c6ef372, h3 = 0xa54ff53a;
+    var h4 = 0x510e527f, h5 = 0x9b05688c, h6 = 0x1f83d9ab, h7 = 0x5be0cd19;
+    var w = new Uint32Array(64);
+
+    for (var off = 0; off < padLen; off += 64) {
+      for (var i = 0; i < 16; i++) {
+        var p = off + i * 4;
+        w[i] = ((buf[p] << 24) | (buf[p + 1] << 16) | (buf[p + 2] << 8) | buf[p + 3]) >>> 0;
+      }
+      for (var j = 16; j < 64; j++) {
+        var w15 = w[j - 15], w2 = w[j - 2];
+        var s0 = (rotr(w15, 7) ^ rotr(w15, 18) ^ (w15 >>> 3)) >>> 0;
+        var s1 = (rotr(w2, 17) ^ rotr(w2, 19) ^ (w2 >>> 10)) >>> 0;
+        w[j] = (w[j - 16] + s0 + w[j - 7] + s1) >>> 0;
+      }
+      var a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
+      for (var r = 0; r < 64; r++) {
+        var S1 = (rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)) >>> 0;
+        var ch = ((e & f) ^ (~e & g)) >>> 0;
+        var temp1 = (h + S1 + ch + SHA256_K[r] + w[r]) >>> 0;
+        var S0 = (rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)) >>> 0;
+        var maj = ((a & b) ^ (a & c) ^ (b & c)) >>> 0;
+        var temp2 = (S0 + maj) >>> 0;
+        h = g; g = f; f = e; e = (d + temp1) >>> 0;
+        d = c; c = b; b = a; a = (temp1 + temp2) >>> 0;
+      }
+      h0 = (h0 + a) >>> 0; h1 = (h1 + b) >>> 0; h2 = (h2 + c) >>> 0; h3 = (h3 + d) >>> 0;
+      h4 = (h4 + e) >>> 0; h5 = (h5 + f) >>> 0; h6 = (h6 + g) >>> 0; h7 = (h7 + h) >>> 0;
+    }
+
+    var out = new Uint8Array(32);
+    var hs = [h0, h1, h2, h3, h4, h5, h6, h7];
+    for (var t = 0; t < 8; t++) {
+      out[t * 4] = (hs[t] >>> 24) & 0xFF;
+      out[t * 4 + 1] = (hs[t] >>> 16) & 0xFF;
+      out[t * 4 + 2] = (hs[t] >>> 8) & 0xFF;
+      out[t * 4 + 3] = hs[t] & 0xFF;
+    }
+    return out;
+  }
+
+  function bytesToHex(bytes) {
+    var hex = '0123456789abcdef';
+    var out = '';
+    for (var i = 0; i < bytes.length; i++) {
+      var b = bytes[i];
+      out += hex[(b >>> 4) & 0xF] + hex[b & 0xF];
+    }
+    return out;
+  }
+
+  function sha256Hex(bytes) {
+    return bytesToHex(sha256Bytes(bytes));
+  }
+
+  // ---------------------------------------------------------------------------
+  // UTF-8 / filename helpers
+  // ---------------------------------------------------------------------------
+  function utf8Decode(bytes) {
+    var out = '';
+    var i = 0;
+    var n = bytes.length;
+    while (i < n) {
+      var b0 = bytes[i++];
+      if (b0 < 0x80) {
+        out += String.fromCharCode(b0);
+      } else if (b0 >= 0xC2 && b0 < 0xE0) {
+        if (i < n) {
+          var b1 = bytes[i++];
+          if ((b1 & 0xC0) === 0x80) {
+            out += String.fromCharCode(((b0 & 0x1F) << 6) | (b1 & 0x3F));
+          } else {
+            out += '\uFFFD';
+            i--;
+          }
+        } else {
+          out += '\uFFFD';
+        }
+      } else if (b0 >= 0xE0 && b0 < 0xF0) {
+        if (i + 1 < n) {
+          var c1 = bytes[i++], c2 = bytes[i++];
+          if ((c1 & 0xC0) === 0x80 && (c2 & 0xC0) === 0x80) {
+            var cp = ((b0 & 0x0F) << 12) | ((c1 & 0x3F) << 6) | (c2 & 0x3F);
+            if (cp >= 0x800 && !(cp >= 0xD800 && cp <= 0xDFFF)) {
+              out += String.fromCharCode(cp);
+            } else {
+              out += '\uFFFD';
+            }
+          } else {
+            out += '\uFFFD';
+            i -= 2;
+          }
+        } else {
+          out += '\uFFFD';
+          i = n;
+        }
+      } else if (b0 >= 0xF0 && b0 < 0xF5) {
+        if (i + 2 < n) {
+          var d1 = bytes[i++], d2 = bytes[i++], d3 = bytes[i++];
+          if ((d1 & 0xC0) === 0x80 && (d2 & 0xC0) === 0x80 && (d3 & 0xC0) === 0x80) {
+            var cp4 = ((b0 & 0x07) << 18) | ((d1 & 0x3F) << 12) | ((d2 & 0x3F) << 6) | (d3 & 0x3F);
+            if (cp4 >= 0x10000 && cp4 <= 0x10FFFF) {
+              cp4 -= 0x10000;
+              out += String.fromCharCode(0xD800 + (cp4 >> 10), 0xDC00 + (cp4 & 0x3FF));
+            } else {
+              out += '\uFFFD';
+            }
+          } else {
+            out += '\uFFFD';
+            i -= 3;
+          }
+        } else {
+          out += '\uFFFD';
+          i = n;
+        }
+      } else {
+        out += '\uFFFD';
+      }
+    }
+    return out;
+  }
+
+  // Strip path separators and control characters; empty => "received.bin".
+  function sanitizeFileName(name) {
+    if (typeof name !== 'string') return 'received.bin';
+    var out = '';
+    for (var i = 0; i < name.length; i++) {
+      var ch = name[i];
+      var code = name.charCodeAt(i);
+      if (code < 0x20 || code === 0x7F) continue;
+      if (ch === '/' || ch === '\\') continue;
+      out += ch;
+    }
+    out = out.trim();
+    // Windows does not allow trailing dots/spaces in filenames.
+    out = out.replace(/[ .]+$/g, '');
+    if (!out || out === '.' || out === '..') return 'received.bin';
+    return out;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Small byte helpers
+  // ---------------------------------------------------------------------------
+  function readU32(bytes, o) {
+    return ((bytes[o] << 24) | (bytes[o + 1] << 16) | (bytes[o + 2] << 8) | bytes[o + 3]) >>> 0;
+  }
+
+  function geometryByCapacity(capacity) {
+    for (var i = 0; i < GEOMETRY_ORDER.length; i++) {
+      var g = GRID_GEOMETRIES[GEOMETRY_ORDER[i]];
+      if (g.capacity === capacity) return g;
+    }
+    return null;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Image helpers: grayscale threshold 128 using integer weights (sum = 256)
+  //   lum = 0.299R + 0.587G + 0.114B  ~=  (77R + 150G + 29B) / 256
+  //   dark (bit 1) when lum < 128  <=>  77R + 150G + 29B < 32768
+  // ---------------------------------------------------------------------------
+  var GRAY_THRESHOLD = 128 * 256; // 32768
+
+  // Alpha < 128 is treated as white background (PNG transparency); opaque pixels use gray < 128.
+  function isDarkPixel(rgba, p) {
+    return rgba[p + 3] >= 128 && (77 * rgba[p] + 150 * rgba[p + 1] + 29 * rgba[p + 2]) < GRAY_THRESHOLD;
+  }
+
+  // Scan the image once: per-row longest horizontal dark run + first/last dark x,
+  // plus the global dark-pixel bounding box. O(W*H).
+  function scanImageStats(rgba, w, h) {
+    var rowRun = new Uint32Array(h);
+    var rowMin = new Int32Array(h);
+    var rowMax = new Int32Array(h);
+    var maxRowRun = 0;
+    var gMinX = w, gMaxX = -1, gMinY = h, gMaxY = -1;
+    for (var y = 0; y < h; y++) {
+      var off = y * w * 4;
+      var run = 0, best = 0, minx = -1, maxx = -1;
+      for (var x = 0; x < w; x++) {
+        var p = off + x * 4;
+        if (rgba[p + 3] >= 128 && (77 * rgba[p] + 150 * rgba[p + 1] + 29 * rgba[p + 2]) < GRAY_THRESHOLD) {
+          run++;
+          if (run > best) best = run;
+          if (minx < 0) minx = x;
+          maxx = x;
+        } else {
+          run = 0;
+        }
+      }
+      rowRun[y] = best;
+      rowMin[y] = minx;
+      rowMax[y] = maxx;
+      if (best > maxRowRun) maxRowRun = best;
+      if (minx >= 0) {
+        if (y < gMinY) gMinY = y;
+        if (y > gMaxY) gMaxY = y;
+        if (minx < gMinX) gMinX = minx;
+        if (maxx > gMaxX) gMaxX = maxx;
+      }
+    }
+    return {
+      rowRun: rowRun,
+      rowMin: rowMin,
+      rowMax: rowMax,
+      maxRowRun: maxRowRun,
+      gMinX: gMinX, gMaxX: gMaxX, gMinY: gMinY, gMaxY: gMaxY
+    };
+  }
+
+  // All three grid geometries have rows/cols ~= 0.555 (262/472, 349/629, 524/944),
+  // so a grid bbox has aspect height/width around 0.555. Accept a tolerant band.
+  var ASPECT_MIN = 0.42;
+  var ASPECT_MAX = 0.68;
+
+  // Generate candidate ring bounding boxes (outer edges of the black ring),
+  // best guesses first. Works by finding bands of rows containing long horizontal
+  // dark runs (ring top/bottom rows are solid dark across the whole grid, while
+  // interior rows are ~50% bits and only have short runs). Extra dark objects
+  // (title bars, etc.) form separate bands and are filtered by aspect ratio;
+  // the global dark-pixel bbox is included as a fallback.
+  function detectBboxCandidates(rgba, w, h) {
+    var st = scanImageStats(rgba, w, h);
+    var cands = [];
+
+    if (st.maxRowRun >= 16) {
+      // "long run" rows: tolerate extra dark bars up to ~1.6x the grid width
+      var thr = Math.max(8, Math.floor(st.maxRowRun * 0.6));
+      var bands = [];
+      var cur = null;
+      for (var y = 0; y < h; y++) {
+        if (st.rowRun[y] >= thr && st.rowMin[y] >= 0) {
+          if (!cur) {
+            cur = { y0: y, y1: y + 1, x0: st.rowMin[y], x1: st.rowMax[y] + 1 };
+          } else {
+            cur.y1 = y + 1;
+            if (st.rowMin[y] < cur.x0) cur.x0 = st.rowMin[y];
+            if (st.rowMax[y] + 1 > cur.x1) cur.x1 = st.rowMax[y] + 1;
+          }
+        } else if (cur) {
+          bands.push(cur);
+          cur = null;
+        }
+      }
+      if (cur) bands.push(cur);
+
+      // Single band (handles grids whose interior contains very long dark runs,
+      // e.g. all-0xFF payload where rows merge into one solid black band).
+      for (var bi = 0; bi < bands.length; bi++) {
+        var b = bands[bi];
+        var bw = b.x1 - b.x0, bh = b.y1 - b.y0;
+        var asp = bh / bw;
+        if (bw >= w * 0.15 && asp >= ASPECT_MIN && asp <= ASPECT_MAX) {
+          cands.push({ left: b.x0, top: b.y0, right: b.x1, bottom: b.y1, score: bw * bh * 1.02, src: 'band' });
+        }
+      }
+
+      // Pairs of bands = top ring band + bottom ring band.
+      for (var i = 0; i < bands.length; i++) {
+        var a = bands[i];
+        for (var j = i + 1; j < bands.length; j++) {
+          var bb = bands[j];
+          var pw = a.x1 - a.x0;
+          var ph = bb.y1 - a.y0;
+          if (pw < w * 0.15 || ph < h * 0.15) continue;
+          var pasp = ph / pw;
+          if (pasp < ASPECT_MIN || pasp > ASPECT_MAX) continue;
+          var ov = Math.min(a.x1, bb.x1) - Math.max(a.x0, bb.x0);
+          if (ov < pw * 0.75) continue;
+          var sameX = Math.abs(a.x0 - bb.x0) <= 3 && Math.abs(a.x1 - bb.x1) <= 3;
+          if (sameX) {
+            cands.push({ left: a.x0, top: a.y0, right: a.x1, bottom: bb.y1, score: pw * ph * 1.05, src: 'pair' });
+          } else {
+            cands.push({ left: a.x0, top: a.y0, right: a.x1, bottom: bb.y1, score: pw * ph, src: 'pair' });
+            var uL = Math.min(a.x0, bb.x0), uR = Math.max(a.x1, bb.x1);
+            var uAsp = ph / (uR - uL);
+            if (uAsp >= ASPECT_MIN && uAsp <= ASPECT_MAX) {
+              cands.push({ left: uL, top: a.y0, right: uR, bottom: bb.y1, score: pw * ph * 0.98, src: 'pair-union' });
+            }
+          }
+        }
+      }
+    }
+
+    // Fallback: bbox of all dark pixels in the frame.
+    if (st.gMaxX >= 0) {
+      var gl = st.gMinX, gt = st.gMinY, gr = st.gMaxX + 1, gb = st.gMaxY + 1;
+      var gw = gr - gl, gh = gb - gt;
+      var gasp = gh / gw;
+      if (gasp >= ASPECT_MIN && gasp <= ASPECT_MAX) {
+        cands.push({ left: gl, top: gt, right: gr, bottom: gb, score: gw * gh * 0.99, src: 'global' });
+      }
+      cands.push({ left: gl, top: gt, right: gr, bottom: gb, score: 0.5, src: 'global-force' });
+    }
+
+    cands.sort(function (p, q) { return q.score - p.score; });
+    var out = [];
+    for (var ci = 0; ci < cands.length && out.length < 16; ci++) {
+      var c = cands[ci];
+      if (c.right - c.left < 8 || c.bottom - c.top < 8) continue;
+      var dup = false;
+      for (var oi = 0; oi < out.length; oi++) {
+        var o = out[oi];
+        if (Math.abs(o.left - c.left) <= 2 && Math.abs(o.top - c.top) <= 2 &&
+            Math.abs(o.right - c.right) <= 2 && Math.abs(o.bottom - c.bottom) <= 2) {
+          dup = true;
+          break;
+        }
+      }
+      if (!dup) out.push(c);
+    }
+    return out;
+  }
+
+  // Public: best-guess ring bbox {left, top, right, bottom} (right/bottom exclusive) or null.
+  function findGridBbox(rgba, w, h) {
+    if (!rgba || !(w > 0) || !(h > 0) || rgba.length < w * h * 4) return null;
+    var cands = detectBboxCandidates(rgba, w, h);
+    if (!cands.length) return null;
+    var c = cands[0];
+    return { left: c.left, top: c.top, right: c.right, bottom: c.bottom };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Frame header validation (protocol section 3)
+  // ---------------------------------------------------------------------------
+  function validateHeaderFields(h, geom) {
+    var capacity = geom.capacity;
+    if (h.payloadLen > capacity) return 'payload-too-large';
+    if (h.type === 0) {
+      if (h.frameIndex !== 0) return 'manifest-index';
+      if (h.payloadLen < 50 || h.payloadLen > 177) return 'manifest-length';
+      if (h.extra1 !== 0 || h.extra2 !== 0) return 'manifest-extra';
+    } else if (h.type === 1) {
+      if (h.totalFrames < 1) return 'data-total';
+      if (h.frameIndex >= h.totalFrames) return 'data-index';
+      if (h.frameIndex < h.totalFrames - 1 && h.payloadLen !== capacity) return 'data-length';
+      if (h.extra1 !== 0 || h.extra2 !== 0) return 'data-extra';
+    } else {
+      if (h.payloadLen !== capacity) return 'parity-length';
+      if (h.extra2 < 1) return 'parity-count';
+      if (h.extra1 > h.totalFrames || h.extra2 > h.totalFrames - h.extra1) return 'parity-range';
+    }
+    return null;
+  }
+
+  // Try to decode a frame by sampling cell centers of `geom` inside `bbox`.
+  function tryGeometry(rgba, w, h, geom, bbox) {
+    var left = Math.round(bbox.left);
+    var top = Math.round(bbox.top);
+    var right = Math.round(bbox.right);
+    var bottom = Math.round(bbox.bottom);
+    if (left < 0) left = 0;
+    if (top < 0) top = 0;
+    if (right > w) right = w;
+    if (bottom > h) bottom = h;
+    var cols = geom.cols, rows = geom.rows, Iw = geom.Iw, capacity = geom.capacity;
+    var bw = right - left, bh = bottom - top;
+    if (bw < 8 || bh < 8) return { ok: false, reason: 'bbox-too-small' };
+    if (bw < cols * 0.5 || bh < rows * 0.5) return { ok: false, reason: 'bbox-too-small' };
+
+    var rowStride = w * 4;
+    var xOff = new Int32Array(cols);
+    var yOff = new Int32Array(rows);
+    var fw = bw / cols, fh = bh / rows;
+    var c, r, px, py;
+    for (c = 0; c < cols; c++) {
+      px = Math.floor(left + (c + 0.5) * fw);
+      if (px < left) px = left; else if (px >= right) px = right - 1;
+      xOff[c] = px * 4;
+    }
+    for (r = 0; r < rows; r++) {
+      py = Math.floor(top + (r + 0.5) * fh);
+      if (py < top) py = top; else if (py >= bottom) py = bottom - 1;
+      yOff[r] = py * rowStride;
+    }
+
+    // 1) Ring check: every border cell should be black.
+    var ringDark = 0, ringTotal = 0, p;
+    var yTop = yOff[0], yBot = yOff[rows - 1];
+    for (c = 0; c < cols; c++) {
+      p = yTop + xOff[c];
+      if (isDarkPixel(rgba, p)) ringDark++;
+      p = yBot + xOff[c];
+      if (isDarkPixel(rgba, p)) ringDark++;
+    }
+    ringTotal = cols * 2;
+    var xL = xOff[0], xR = xOff[cols - 1];
+    for (r = 1; r < rows - 1; r++) {
+      p = yOff[r] + xL;
+      if (isDarkPixel(rgba, p)) ringDark++;
+      p = yOff[r] + xR;
+      if (isDarkPixel(rgba, p)) ringDark++;
+    }
+    ringTotal += (rows - 2) * 2;
+    if (ringDark * 10 < ringTotal * 6) return { ok: false, reason: 'ring' };
+
+    // 2) Header: 256 bits, each repeated in 3 consecutive internal cells; majority vote.
+    var hdr = new Uint8Array(HEADER_BYTES);
+    var ri = 0, ci = 0;
+    var hb, rep, sum, d;
+    for (hb = 0; hb < 256; hb++) {
+      sum = 0;
+      for (rep = 0; rep < 3; rep++) {
+        p = yOff[ri + 1] + xOff[ci + 1];
+        if (isDarkPixel(rgba, p)) sum++;
+        ci++;
+        if (ci === Iw) { ci = 0; ri++; }
+      }
+      if (sum >= 2) hdr[hb >> 3] |= (1 << (7 - (hb & 7)));
+    }
+
+    if (hdr[0] !== 0x4F || hdr[1] !== 0x47) return { ok: false, reason: 'magic' };
+    if (hdr[2] !== 2) return { ok: false, reason: 'version' };
+    if (hdr[3] > 2) return { ok: false, reason: 'type' };
+    var hdrInfo = {
+      type: hdr[3],
+      transferId: readU32(hdr, 4),
+      frameIndex: readU32(hdr, 8),
+      totalFrames: readU32(hdr, 12),
+      payloadLen: readU32(hdr, 16),
+      extra1: readU32(hdr, 20),
+      extra2: readU32(hdr, 24),
+      crc: readU32(hdr, 28)
+    };
+    var bad = validateHeaderFields(hdrInfo, geom);
+    if (bad) return { ok: false, reason: bad };
+
+    // 3) Payload bits: from internal cell 768, MSB-first per byte.
+    var payloadLen = hdrInfo.payloadLen;
+    var payload = new Uint8Array(payloadLen);
+    var pi, j, v;
+    for (pi = 0; pi < payloadLen; pi++) {
+      v = 0;
+      for (j = 0; j < 8; j++) {
+        p = yOff[ri + 1] + xOff[ci + 1];
+        d = isDarkPixel(rgba, p) ? 1 : 0;
+        v = (v << 1) | d;
+        ci++;
+        if (ci === Iw) { ci = 0; ri++; }
+      }
+      payload[pi] = v;
+    }
+
+    // 4) CRC32C over header bytes 0..27 + payload.
+    var crc = 0xFFFFFFFF;
+    crc = crc32cUpdate(crc, hdr, 0, 28);
+    crc = crc32cUpdate(crc, payload, 0, payloadLen);
+    crc = (crc ^ 0xFFFFFFFF) >>> 0;
+    if (crc !== hdrInfo.crc) return { ok: false, reason: 'crc' };
+
+    return {
+      ok: true,
+      frame: {
+        type: hdrInfo.type,
+        transferId: hdrInfo.transferId,
+        frameIndex: hdrInfo.frameIndex,
+        totalFrames: hdrInfo.totalFrames,
+        payloadLen: payloadLen,
+        payload: payload,
+        extra1: hdrInfo.extra1,
+        extra2: hdrInfo.extra2
+      },
+      geometry: geom,
+      bbox: { left: left, top: top, right: right, bottom: bottom }
+    };
+  }
+
+  // How informative a failure reason is. A deeply-validated failure (ring + magic +
+  // version + header fields all passed, then CRC/field check failed) is far more
+  // meaningful than a ring/magic failure from a wrong candidate bbox or geometry.
+  function reasonRank(reason) {
+    switch (reason) {
+      case 'crc': return 5;
+      case 'payload-too-large':
+      case 'manifest-index': case 'manifest-length': case 'manifest-extra':
+      case 'data-total': case 'data-index': case 'data-length': case 'data-extra':
+      case 'parity-length': case 'parity-count': case 'parity-range': return 4;
+      case 'magic': case 'version': case 'type': return 3;
+      case 'ring': return 2;
+      case 'bbox-too-small': return 1;
+      default: return 0;
+    }
+  }
+
+  // Decode one frame from RGBA pixels (protocol section 5).
+  // `hint` (optional): { geometry: name|geom, bbox: {left, top, right, bottom} }
+  // from the last successful decode; tried first. On failure a full bbox +
+  // geometry (coarse -> medium -> fine) search is performed.
+  function decodeFrameFromImage(rgba, w, h, hint) {
+    if (!rgba || !(w > 0) || !(h > 0) || rgba.length < w * h * 4) {
+      return { ok: false, reason: 'invalid-image' };
+    }
+    var hintGeom = null, hintBbox = null;
+    if (hint && hint.bbox && hint.geometry) {
+      var gname = typeof hint.geometry === 'string' ? hint.geometry : hint.geometry.name;
+      if (gname && GRID_GEOMETRIES[gname]) {
+        hintGeom = GRID_GEOMETRIES[gname];
+        hintBbox = hint.bbox;
+      }
+    }
+    var bestReason = null;
+    function note(r) {
+      if (r && reasonRank(r) > reasonRank(bestReason)) bestReason = r;
+    }
+    if (hintGeom && hintBbox) {
+      var hr = tryGeometry(rgba, w, h, hintGeom, hintBbox);
+      if (hr.ok) return hr;
+      note(hr.reason);
+      // Ring + magic + header fields all validated at the hint location, only CRC or
+      // a header field range failed: this is a genuine (torn/corrupt) grid frame,
+      // not a stale hint, so skip the expensive full-image search.
+      if (reasonRank(hr.reason) >= 4) return { ok: false, reason: hr.reason };
+    }
+    var cands = detectBboxCandidates(rgba, w, h);
+    if (!cands.length) return { ok: false, reason: bestReason || 'no-grid' };
+    var geoms = [];
+    if (hintGeom) geoms.push(hintGeom);
+    for (var gi = 0; gi < GEOMETRY_ORDER.length; gi++) {
+      var g = GRID_GEOMETRIES[GEOMETRY_ORDER[gi]];
+      if (g !== hintGeom) geoms.push(g);
+    }
+    var maxCands = Math.min(cands.length, 12);
+    for (var ci = 0; ci < maxCands; ci++) {
+      var cand = cands[ci];
+      for (var k = 0; k < geoms.length; k++) {
+        var res = tryGeometry(rgba, w, h, geoms[k], cand);
+        if (res.ok) return res;
+        note(res.reason);
+        if (reasonRank(res.reason) >= 4) return { ok: false, reason: bestReason };
+      }
+    }
+    return { ok: false, reason: bestReason || 'decode-failed' };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Receiver state machine (protocol section 6)
+  // ---------------------------------------------------------------------------
+  function expectedDataLength(manifest, idx) {
+    if (idx < 0 || idx >= manifest.dataFrames) return null;
+    if (idx < manifest.dataFrames - 1) return manifest.capacity;
+    return manifest.fileSize - (manifest.dataFrames - 1) * manifest.capacity;
+  }
+
+  function createReceiver() {
+    var st;
+
+    function init() {
+      st = {
+        transferId: null,
+        manifest: null,
+        data: new Map(),        // frameIndex -> Uint8Array payload
+        parity: new Map(),      // extra1 (group first) -> { first, count, payload }
+        recovered: new Set(),   // frame indices recovered from parity
+        totalFrames: 0,         // data frame count (before/without manifest)
+        duplicates: 0,
+        done: null,
+        shaFailed: false,
+        lastError: null,
+        doneErrorKeys: new Set(),
+        geometry: null
+      };
+    }
+    init();
+
+    function reset() {
+      init();
+    }
+
+    function errorOnce(events, key, reason) {
+      st.lastError = reason;
+      if (st.doneErrorKeys.has(key)) return;
+      st.doneErrorKeys.add(key);
+      events.push({ type: 'error', reason: reason });
+    }
+
+    function errorAlways(events, reason) {
+      st.lastError = reason;
+      events.push({ type: 'error', reason: reason });
+    }
+
+    function handleManifest(frame, payload, events) {
+      var total = frame.totalFrames >>> 0;
+      if (frame.frameIndex !== 0) {
+        events.push({ type: 'ignored', reason: 'manifest-index' });
+        return;
+      }
+      if (payload.length < 50 || payload.length > 177) {
+        errorAlways(events, 'manifest-length');
+        return;
+      }
+      var nameLen = (payload[48] << 8) | payload[49];
+      if (nameLen > 127 || 50 + nameLen !== payload.length) {
+        errorAlways(events, 'manifest-name-length');
+        return;
+      }
+      var hi = readU32(payload, 0);
+      var lo = readU32(payload, 4);
+      if (hi > 0x1FFFFF) { // > 2^53 - 1
+        errorAlways(events, 'manifest-file-size');
+        return;
+      }
+      var fileSize = hi * 4294967296 + lo;
+      var dataFrames = readU32(payload, 8);
+      var capacity = readU32(payload, 12);
+      var shaBytes = payload.subarray(16, 48);
+      var shaHex = bytesToHex(shaBytes);
+      var geom = geometryByCapacity(capacity);
+      if (!geom) {
+        errorAlways(events, 'manifest-capacity');
+        return;
+      }
+      if (dataFrames !== total) {
+        errorAlways(events, 'manifest-frames-mismatch');
+        return;
+      }
+      if (fileSize === 0) {
+        if (dataFrames !== 0) {
+          errorAlways(events, 'manifest-size-frames');
+          return;
+        }
+      } else if (dataFrames !== Math.ceil(fileSize / capacity)) {
+        errorAlways(events, 'manifest-size-frames');
+        return;
+      }
+      var rawName = utf8Decode(payload.subarray(50, 50 + nameLen));
+      var name = sanitizeFileName(rawName);
+      var meta = {
+        fileSize: fileSize,
+        dataFrames: dataFrames,
+        capacity: capacity,
+        shaHex: shaHex,
+        shaBytes: Uint8Array.from(shaBytes),
+        name: name,
+        rawName: rawName,
+        geometryName: geom.name
+      };
+      if (st.manifest) {
+        var m = st.manifest;
+        if (m.fileSize !== fileSize || m.dataFrames !== dataFrames ||
+            m.capacity !== capacity || m.shaHex !== shaHex) {
+          errorAlways(events, 'manifest-conflict');
+          return;
+        }
+        st.duplicates++;
+        events.push({ type: 'duplicate', what: 'manifest' });
+        return;
+      }
+      st.manifest = meta;
+      st.totalFrames = dataFrames;
+      events.push({
+        type: 'manifest',
+        name: name,
+        fileSize: fileSize,
+        dataFrames: dataFrames,
+        capacity: capacity,
+        sha256: shaHex,
+        transferId: frame.transferId
+      });
+      // Validate data frames that arrived before the manifest.
+      var toDelete = [];
+      st.data.forEach(function (pl, idx) {
+        var expect = expectedDataLength(meta, idx);
+        if (expect === null || pl.length !== expect) toDelete.push(idx);
+      });
+      for (var i = 0; i < toDelete.length; i++) {
+        st.data.delete(toDelete[i]);
+        st.recovered.delete(toDelete[i]);
+        errorAlways(events, 'data-length-mismatch');
+      }
+    }
+
+    function handleData(frame, payload, events) {
+      var total = frame.totalFrames >>> 0;
+      var idx = frame.frameIndex >>> 0;
+      if (total < 1 || idx >= total) {
+        events.push({ type: 'ignored', reason: 'data-index' });
+        return;
+      }
+      if (st.manifest) {
+        if (total !== st.manifest.dataFrames) {
+          errorAlways(events, 'total-frames-mismatch');
+          return;
+        }
+        var expect = expectedDataLength(st.manifest, idx);
+        if (expect === null) {
+          errorAlways(events, 'data-index');
+          return;
+        }
+        if (payload.length !== expect) {
+          errorAlways(events, 'data-length-mismatch');
+          return;
+        }
+      } else {
+        if (st.totalFrames === 0) st.totalFrames = total;
+        else if (st.totalFrames !== total) {
+          errorAlways(events, 'total-frames-mismatch');
+          return;
+        }
+      }
+      if (st.data.has(idx)) {
+        if (st.recovered.has(idx)) {
+          // A CRC-verified real frame replaces the parity-recovered copy.
+          st.data.set(idx, payload);
+          st.recovered.delete(idx);
+          st.shaFailed = false;
+          st.doneErrorKeys.delete('sha256-mismatch');
+          events.push({ type: 'data', index: idx, wasRecovered: true });
+        } else {
+          st.duplicates++;
+          events.push({ type: 'duplicate', what: 'data', index: idx });
+        }
+      } else {
+        st.data.set(idx, payload);
+        events.push({ type: 'data', index: idx });
+      }
+    }
+
+    function handleParity(frame, payload, events) {
+      var total = frame.totalFrames >>> 0;
+      var first = frame.extra1 >>> 0;
+      var count = frame.extra2 >>> 0;
+      if (count < 1 || first > total || count > total - first) {
+        events.push({ type: 'ignored', reason: 'parity-range' });
+        return;
+      }
+      if (st.manifest) {
+        if (total !== st.manifest.dataFrames) {
+          errorAlways(events, 'total-frames-mismatch');
+          return;
+        }
+        if (payload.length !== st.manifest.capacity) {
+          errorAlways(events, 'parity-length-mismatch');
+          return;
+        }
+      } else {
+        if (st.totalFrames === 0) st.totalFrames = total;
+        else if (st.totalFrames !== total) {
+          errorAlways(events, 'total-frames-mismatch');
+          return;
+        }
+      }
+      if (st.parity.has(first)) {
+        st.duplicates++;
+        events.push({ type: 'duplicate', what: 'parity', first: first });
+      } else {
+        st.parity.set(first, { first: first, count: count, payload: payload });
+        events.push({ type: 'parity', first: first, count: count });
+      }
+    }
+
+    // XOR-recover any parity group that is missing exactly one data frame.
+    function tryRecover(events) {
+      if (!st.parity.size) return;
+      var progressed = true;
+      while (progressed) {
+        progressed = false;
+        var groups = [];
+        st.parity.forEach(function (pg) { groups.push(pg); });
+        for (var gi = 0; gi < groups.length; gi++) {
+          var pg = groups[gi];
+          var first = pg.first, count = pg.count;
+          var missing = -1, missingCount = 0;
+          for (var i = 0; i < count; i++) {
+            var idx = first + i;
+            if (!st.data.has(idx)) {
+              missing = idx;
+              missingCount++;
+              if (missingCount > 1) break;
+            }
+          }
+          if (missingCount !== 1) continue;
+          var expectLen;
+          if (st.manifest) {
+            expectLen = expectedDataLength(st.manifest, missing);
+            if (expectLen === null) continue;
+            if (pg.payload.length !== st.manifest.capacity) continue;
+          } else {
+            // Last frame length requires the MANIFEST file_size.
+            if (st.totalFrames < 1 || missing === st.totalFrames - 1) continue;
+            expectLen = pg.payload.length; // = capacity
+          }
+          if (expectLen < 0 || expectLen > pg.payload.length) continue;
+          var rec = new Uint8Array(expectLen);
+          rec.set(pg.payload.subarray(0, expectLen));
+          var bad = false;
+          for (var j = 0; j < count; j++) {
+            var jdx = first + j;
+            if (jdx === missing) continue;
+            var pl = st.data.get(jdx);
+            if (!pl || pl.length > pg.payload.length) { bad = true; break; }
+            var n = Math.min(pl.length, expectLen);
+            for (var k = 0; k < n; k++) rec[k] ^= pl[k];
+          }
+          if (bad) continue;
+          st.data.set(missing, rec);
+          st.recovered.add(missing);
+          events.push({ type: 'recovered', index: missing, groupFirst: first, groupCount: count });
+          progressed = true;
+        }
+      }
+    }
+
+    function maybeComplete(events) {
+      var m = st.manifest;
+      if (!m || st.done) return;
+      if (st.data.size < m.dataFrames) return;
+      var i, pl, expect;
+      for (i = 0; i < m.dataFrames; i++) {
+        pl = st.data.get(i);
+        expect = expectedDataLength(m, i);
+        if (!pl || expect === null || pl.length !== expect) {
+          errorOnce(events, 'length-mismatch:' + i, 'length-mismatch');
+          return;
+        }
+      }
+      var totalLen = 0;
+      for (i = 0; i < m.dataFrames; i++) totalLen += st.data.get(i).length;
+      if (totalLen !== m.fileSize) {
+        errorOnce(events, 'length-mismatch', 'length-mismatch');
+        return;
+      }
+      if (st.shaFailed) return;
+      var data = new Uint8Array(m.fileSize);
+      var off = 0;
+      for (i = 0; i < m.dataFrames; i++) {
+        pl = st.data.get(i);
+        data.set(pl, off);
+        off += pl.length;
+      }
+      var actualHex = sha256Hex(data);
+      if (actualHex !== m.shaHex) {
+        st.shaFailed = true;
+        errorOnce(events, 'sha256-mismatch', 'sha256-mismatch');
+        return;
+      }
+      st.done = { name: m.name, data: data, size: m.fileSize, sha256: actualHex };
+      events.push({ type: 'done', name: m.name, data: data, size: m.fileSize, sha256: actualHex });
+    }
+
+    // Events carry both `type` and `kind` (same value) for compatibility.
+    function addFrame(frame) {
+      var events = [];
+      addFrameInner(frame, events);
+      for (var ei = 0; ei < events.length; ei++) {
+        if (events[ei] && events[ei].kind === undefined) events[ei].kind = events[ei].type;
+      }
+      return events;
+    }
+
+    function addFrameInner(frame, events) {
+      if (!frame || typeof frame !== 'object') {
+        events.push({ type: 'ignored', reason: 'invalid-frame' });
+        return;
+      }
+      var frameType = frame.type;
+      var transferId = frame.transferId;
+      if (transferId === undefined || transferId === null || typeof transferId !== 'number') {
+        events.push({ type: 'ignored', reason: 'invalid-frame' });
+        return;
+      }
+      if (st.transferId === null) {
+        st.transferId = transferId;
+      } else if (st.transferId !== transferId) {
+        init();
+        st.transferId = transferId;
+        events.push({ type: 'reset', transferId: transferId });
+      }
+      if (frame.geometry) {
+        var g = typeof frame.geometry === 'string' ? frame.geometry : frame.geometry.name;
+        if (g && GRID_GEOMETRIES[g]) st.geometry = g;
+      }
+      if (st.done) {
+        events.push({ type: 'ignored', reason: 'already-done' });
+        return;
+      }
+      var payload = frame.payload;
+      if (!(payload instanceof Uint8Array)) {
+        if (payload && typeof payload.length === 'number') {
+          payload = Uint8Array.from(payload);
+        } else {
+          events.push({ type: 'ignored', reason: 'invalid-payload' });
+          return;
+        }
+      }
+      if (frameType === 0) {
+        handleManifest(frame, payload, events);
+      } else if (frameType === 1) {
+        handleData(frame, payload, events);
+      } else if (frameType === 2) {
+        handleParity(frame, payload, events);
+      } else {
+        events.push({ type: 'ignored', reason: 'unknown-type' });
+        return;
+      }
+      tryRecover(events);
+      maybeComplete(events);
+      return;
+    }
+
+    function progress() {
+      var total = st.manifest ? st.manifest.dataFrames : st.totalFrames;
+      var missing = [];
+      if (total > 0) {
+        for (var i = 0; i < total; i++) {
+          if (!st.data.has(i)) missing.push(i);
+        }
+      }
+      var recovered = 0;
+      st.recovered.forEach(function (idx) {
+        if (st.data.has(idx)) recovered++;
+      });
+      var cachedBytes = 0;
+      st.data.forEach(function (pl) { cachedBytes += pl.length; });
+      return {
+        transferId: st.transferId,
+        total: total,
+        received: st.data.size,
+        recovered: recovered,
+        cachedBytes: cachedBytes,
+        missing: missing,
+        name: st.manifest ? st.manifest.name : null,
+        fileSize: st.manifest ? st.manifest.fileSize : null,
+        complete: !!st.done,
+        geometry: st.geometry || null,
+        parityReceived: st.parity.size,
+        duplicates: st.duplicates,
+        capacity: st.manifest ? st.manifest.capacity : null,
+        sha256: st.manifest ? st.manifest.shaHex : null,
+        error: st.lastError || null,
+        done: st.done ? { name: st.done.name, size: st.done.size, sha256: st.done.sha256 } : null
+      };
+    }
+
+    return {
+      addFrame: addFrame,
+      progress: progress,
+      reset: reset
+    };
+  }
+
+  return {
+    GRID_GEOMETRIES: GRID_GEOMETRIES,
+    crc32c: crc32c,
+    sha256Bytes: sha256Bytes,
+    sha256Hex: sha256Hex,
+    bytesToHex: bytesToHex,
+    findGridBbox: findGridBbox,
+    decodeFrameFromImage: decodeFrameFromImage,
+    createReceiver: createReceiver,
+    sanitizeFileName: sanitizeFileName
+  };
+});
+
+</script>
+<script>
+(function () {
+  'use strict';
+
+  var G = window.OFTGrid;
+  var globalError = document.getElementById('globalError');
+  if (!G) {
+    if (globalError) {
+      globalError.hidden = false;
+      globalError.textContent = 'Failed to initialize the embedded receiver protocol. Reload the page in Edge or Chrome.';
+    }
+    return;
+  }
+
+  var SCAN_INTERVAL_MS = 65;   // ~60-80ms per protocol section 5
+  var UI_THROTTLE_MS = 200;    // UI refresh throttle
+  var MISSING_SHOW_LIMIT = 30;
+  var FPS_WINDOW_MS = 2000;
+
+  function $(id) { return document.getElementById(id); }
+  function now() {
+    return (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+  }
+  function setText(el, text) {
+    var s = String(text);
+    if (el && el.textContent !== s) el.textContent = s;
+  }
+  function hex32(v) {
+    if (v === null || v === undefined) return '—';
+    return '0x' + ((v >>> 0).toString(16).padStart(8, '0'));
+  }
+  function formatBytes(n) {
+    if (n === null || n === undefined) return '—';
+    if (n < 1024) return n + ' bytes';
+    if (n < 1024 * 1024) return n + ' bytes (' + (n / 1024).toFixed(1) + ' KB)';
+    return n + ' bytes (' + (n / 1024 / 1024).toFixed(2) + ' MB)';
+  }
+  function geometryByCapacity(cap) {
+    var names = ['coarse', 'medium', 'fine'];
+    for (var i = 0; i < names.length; i++) {
+      var g = G.GRID_GEOMETRIES[names[i]];
+      if (g && g.capacity === cap) return g.name;
+    }
+    return null;
+  }
+  function describeError(reason) {
+    var r = String(reason || 'unknown error');
+    if (r === 'sha256-mismatch') return 'SHA-256 mismatch: the reassembled data does not match the MANIFEST; delivery refused.';
+    if (r === 'length-mismatch') return 'Data length does not match the MANIFEST; delivery refused.';
+    if (r.indexOf('manifest-') === 0) return 'MANIFEST content is inconsistent or invalid (' + r + '); this MANIFEST was rejected.';
+    if (r === 'data-length-mismatch') return 'Data frame length does not match the MANIFEST/protocol (' + r + '); frame discarded.';
+    if (r === 'total-frames-mismatch') return 'Header total_frames does not match the current transfer (' + r + '); frame discarded.';
+    if (r === 'parity-length-mismatch') return 'Parity frame length does not match the MANIFEST capacity; frame discarded.';
+    return 'Receiver reported an error: ' + r;
+  }
+
+  var receiver = G.createReceiver();
+  var video = $('video');
+  var canvas = $('canvas');
+  var fileCanvas = $('fileCanvas');
+  var ctx = canvas.getContext('2d', { willReadFrequently: true });
+  var fileCtx = fileCanvas.getContext('2d', { willReadFrequently: true });
+
+  var S = {
+    streaming: false,
+    stream: null,
+    track: null,
+    scanTimer: null,
+    busy: false,
+    hint: null,          // last successful { geometry, bbox } for capture loop
+    imageHint: null,     // last successful { geometry, bbox } for debug image input
+    scans: 0,
+    decodedOk: 0,
+    bad: 0,
+    lastReason: '—',
+    decodeTimes: [],
+    captureStartedAt: 0,
+    captureText: 'Not started',
+    sizeText: '—',
+    lastGeometry: '—',
+    error: '',
+    done: null,          // { name, size, sha256, url }
+    logs: [],
+    uiLast: 0,
+    fileBusy: false
+  };
+
+  // -------------------------------------------------------------------------
+  // Logs & events
+  // -------------------------------------------------------------------------
+  function pushLog(line) {
+    S.logs.push(line);
+    if (S.logs.length > 100) S.logs.splice(0, S.logs.length - 100);
+  }
+
+  function clearDone() {
+    if (S.done && S.done.url) {
+      try { URL.revokeObjectURL(S.done.url); } catch (e) { /* ignore */ }
+    }
+    S.done = null;
+    var doneCard = $('doneCard');
+    if (doneCard) doneCard.hidden = true;
+    var link = $('btnDownload');
+    if (link) {
+      link.setAttribute('href', '#');
+      link.setAttribute('download', 'received.bin');
+      setText(link, 'Download file');
+    }
+    setText($('doneText'), '');
+  }
+
+  function handleEvents(events) {
+    if (!events || !events.length) return;
+    for (var i = 0; i < events.length; i++) {
+      var ev = events[i];
+      if (!ev || !ev.type) continue;
+      if (ev.type === 'reset') {
+        S.error = '';
+        clearDone();
+        pushLog('Detected new transfer_id ' + hex32(ev.transferId) + '; old transfer data reset');
+      } else if (ev.type === 'manifest') {
+        pushLog('MANIFEST: ' + ev.name + ', ' + ev.fileSize + ' bytes, ' + ev.dataFrames + ' frames, capacity=' + ev.capacity);
+      } else if (ev.type === 'data') {
+        pushLog('DATA #' + ev.index + (ev.wasRecovered ? ' (replaced recovered parity frame)' : ''));
+      } else if (ev.type === 'parity') {
+        pushLog('PARITY group first=' + ev.first + ', count=' + ev.count);
+      } else if (ev.type === 'duplicate') {
+        var extra = ev.index !== undefined ? (' #' + ev.index) : (ev.first !== undefined ? (' first=' + ev.first) : '');
+        pushLog('Duplicate ' + (ev.what || '') + extra);
+      } else if (ev.type === 'recovered') {
+        pushLog('Recovered DATA #' + ev.index + ' via parity (group first=' + ev.groupFirst + ')');
+      } else if (ev.type === 'ignored') {
+        if (ev.reason !== 'already-done') pushLog('Ignored: ' + ev.reason);
+      } else if (ev.type === 'error') {
+        S.error = describeError(ev.reason);
+        pushLog('Error: ' + ev.reason);
+      } else if (ev.type === 'done') {
+        onDone(ev);
+      }
+    }
+  }
+
+  function onDone(ev) {
+    stopCaptureInternal('Completed');
+    clearDone();
+    var url = null;
+    try {
+      var blob = new Blob([ev.data], { type: 'application/octet-stream' });
+      url = URL.createObjectURL(blob);
+    } catch (e) {
+      S.error = 'Failed to create download file: ' + (e && e.message ? e.message : String(e));
+      renderUI(true);
+      return;
+    }
+    S.done = { name: ev.name, size: ev.size, sha256: ev.sha256, url: url };
+    S.error = '';
+    var link = $('btnDownload');
+    link.setAttribute('href', url);
+    link.setAttribute('download', ev.name);
+    setText(link, 'Download ' + ev.name);
+    setText($('doneText'), 'SHA-256 verified · File: ' + ev.name + ' · ' + ev.size + ' bytes · sha256=' + ev.sha256);
+    $('doneCard').hidden = false;
+    pushLog('Complete: ' + ev.name + ', ' + ev.size + ' bytes, SHA-256 verified');
+    // Automatic download (kept available via the persistent download button as well).
+    try {
+      var a = document.createElement('a');
+      a.href = url;
+      a.download = ev.name;
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    } catch (e2) {
+      pushLog('Automatic download failed; click the "Download" button: ' + (e2 && e2.message ? e2.message : String(e2)));
+    }
+    renderUI(true);
+  }
+
+  // -------------------------------------------------------------------------
+  // Capture lifecycle
+  // -------------------------------------------------------------------------
+  function releaseStream() {
+    if (S.scanTimer) {
+      clearTimeout(S.scanTimer);
+      S.scanTimer = null;
+    }
+    if (S.track) {
+      try { S.track.removeEventListener('ended', onCaptureEnded); } catch (e) { /* ignore */ }
+      try { S.track.stop(); } catch (e) { /* ignore */ }
+      S.track = null;
+    }
+    if (S.stream) {
+      try {
+        S.stream.getTracks().forEach(function (t) { try { t.stop(); } catch (e) { /* ignore */ } });
+      } catch (e) { /* ignore */ }
+      S.stream = null;
+    }
+    try { video.pause(); } catch (e) { /* ignore */ }
+    try { video.srcObject = null; } catch (e) { /* ignore */ }
+  }
+
+  function updateButtons() {
+    $('btnStart').disabled = S.streaming;
+    $('btnStop').disabled = !S.streaming;
+  }
+
+  function stopCaptureInternal(label) {
+    S.streaming = false;
+    releaseStream();
+    S.captureText = label || 'Stopped';
+    updateButtons();
+    renderUI(true);
+  }
+
+  function onCaptureEnded() {
+    if (!S.streaming) return;
+    S.streaming = false;
+    releaseStream();
+    S.captureText = 'Capture ended';
+    updateButtons();
+    renderUI(true);
+  }
+
+  function showEnvGuidance(message) {
+    var el = $('envHint');
+    el.classList.add('warn');
+    el.textContent = message;
+  }
+
+  function updateEnvHint() {
+    var el = $('envHint');
+    var hasGDM = !!(navigator.mediaDevices && typeof navigator.mediaDevices.getDisplayMedia === 'function');
+    var secure = !!window.isSecureContext;
+    if (!hasGDM || !secure) {
+      el.classList.add('warn');
+      el.textContent = 'Screen capture is not available on this page (a secure context and getDisplayMedia are required). Use Edge or Chrome; if this page was opened via file://, serve the decoder folder on localhost (for example python -m http.server 8766 --bind 127.0.0.1 --directory decoder) and open http://127.0.0.1:8766/receiver.html. You can also use the image-frame debug input below.';
+    } else {
+      el.classList.remove('warn');
+      el.textContent = 'Tip: click the button above and select the screen/window showing the grid (viewer.html should be full-screen). If your browser blocks capture, serve the decoder folder on localhost and open http://127.0.0.1:8766/receiver.html in Edge or Chrome.';
+    }
+  }
+
+  async function startCapture() {
+    if (S.streaming) return;
+    S.error = '';
+    renderUI(true);
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function') {
+      S.error = 'Screen capture is not supported in this environment (getDisplayMedia unavailable). Use a recent Edge or Chrome; if needed, serve the decoder folder on localhost and open http://127.0.0.1:8766/receiver.html.';
+      showEnvGuidance('Screen capture is not available on this page. Use Edge or Chrome, or serve the decoder folder on localhost and open http://127.0.0.1:8766/receiver.html.');
+      renderUI(true);
+      return;
+    }
+    if (!window.isSecureContext) {
+      S.error = 'This page is not a secure context, so the browser disables screen capture. If opened via file://, serve the decoder folder on localhost (for example python -m http.server 8766 --bind 127.0.0.1 --directory decoder) and open http://127.0.0.1:8766/receiver.html in Edge or Chrome.';
+      showEnvGuidance('Screen capture requires a secure context. If this page was opened via file://, serve the decoder folder on localhost and open http://127.0.0.1:8766/receiver.html in Edge or Chrome.');
+      renderUI(true);
+      return;
+    }
+    var stream;
+    try {
+      stream = await navigator.mediaDevices.getDisplayMedia({
+        video: { frameRate: { ideal: 30 } },
+        audio: false
+      });
+    } catch (err) {
+      var name = err && err.name ? err.name : '';
+      var msg = err && err.message ? err.message : String(err);
+      S.error = 'Screen capture failed to start or was cancelled: ' + (name ? name + ' ' : '') + msg;
+      pushLog('getDisplayMedia failed: ' + (name ? name + ' ' : '') + msg);
+      renderUI(true);
+      return;
+    }
+
+    // Tear down any previous capture/state tied to the old stream.
+    S.streaming = false;
+    releaseStream();
+
+    S.stream = stream;
+    S.hint = null;
+    S.imageHint = null;
+    S.scans = 0;
+    S.decodedOk = 0;
+    S.bad = 0;
+    S.lastReason = '—';
+    S.decodeTimes = [];
+    S.captureStartedAt = now();
+    S.captureText = 'Capturing';
+    S.sizeText = 'Waiting for video…';
+    if (S.done) clearDone();
+    S.error = '';
+
+    try {
+      video.srcObject = stream;
+    } catch (e) {
+      S.error = 'Failed to attach capture stream: ' + (e && e.message ? e.message : String(e));
+      releaseStream();
+      renderUI(true);
+      return;
+    }
+    try {
+      await video.play();
+    } catch (e) {
+      // Muted autoplay should normally succeed; scanning loop tolerates not-yet-playing.
+      pushLog('video.play() note: ' + (e && e.message ? e.message : String(e)));
+    }
+    var track = null;
+    try { track = stream.getVideoTracks()[0]; } catch (e2) { track = null; }
+    S.track = track;
+    if (track) {
+      try { track.addEventListener('ended', onCaptureEnded); } catch (e3) { /* ignore */ }
+      try {
+        if (track.getSettings) {
+          var settings = track.getSettings();
+          if (settings && settings.width && settings.height) {
+            S.sizeText = settings.width + ' × ' + settings.height;
+          }
+        }
+      } catch (e4) { /* ignore */ }
+    }
+    S.streaming = true;
+    updateButtons();
+    pushLog('Screen capture started');
+    renderUI(true);
+    scheduleScan();
+  }
+
+  // -------------------------------------------------------------------------
+  // Scanning loop
+  // -------------------------------------------------------------------------
+  function scheduleScan() {
+    if (S.scanTimer) clearTimeout(S.scanTimer);
+    S.scanTimer = setTimeout(scanTick, SCAN_INTERVAL_MS);
+  }
+
+  function scanTick() {
+    S.scanTimer = null;
+    if (!S.streaming) return;
+    if (S.busy) { scheduleScan(); return; }
+    S.busy = true;
+    try {
+      var vw = video.videoWidth | 0;
+      var vh = video.videoHeight | 0;
+      if (vw > 0 && vh > 0 && video.readyState >= 2) {
+        var sizeStr = vw + ' × ' + vh;
+        if (S.sizeText !== sizeStr) S.sizeText = sizeStr;
+        if (canvas.width !== vw || canvas.height !== vh) {
+          canvas.width = vw;
+          canvas.height = vh;
+        }
+        ctx.drawImage(video, 0, 0, vw, vh);
+        var img = ctx.getImageData(0, 0, vw, vh);
+        S.scans++;
+        // decodeFrameFromImage tries the hint first and automatically falls back to
+        // full-image bbox + geometry detection when the hint no longer matches.
+        var res = G.decodeFrameFromImage(img.data, vw, vh, S.hint || undefined);
+        if (res.ok) {
+          S.hint = { geometry: res.geometry, bbox: res.bbox };
+          S.lastGeometry = res.geometry.name;
+          S.decodedOk++;
+          S.decodeTimes.push(now());
+          S.lastReason = '—';
+          handleEvents(receiver.addFrame(res.frame));
+        } else {
+          S.bad++;
+          S.lastReason = res.reason || 'decode-failed';
+        }
+      }
+    } catch (err) {
+      S.bad++;
+      S.lastReason = 'scan-error: ' + (err && err.message ? err.message : String(err));
+    } finally {
+      S.busy = false;
+    }
+    renderUI(false);
+    if (S.streaming) scheduleScan();
+  }
+
+  // -------------------------------------------------------------------------
+  // Debug: PNG/JPG image input
+  // -------------------------------------------------------------------------
+  function loadImageFile(file) {
+    return new Promise(function (resolve, reject) {
+      if (typeof createImageBitmap === 'function') {
+        createImageBitmap(file).then(resolve, reject);
+        return;
+      }
+      var url = URL.createObjectURL(file);
+      var img = new Image();
+      img.onload = function () {
+        URL.revokeObjectURL(url);
+        resolve(img);
+      };
+      img.onerror = function () {
+        URL.revokeObjectURL(url);
+        reject(new Error('Failed to load image'));
+      };
+      img.src = url;
+    });
+  }
+
+  async function processImageFiles(fileList) {
+    var files = Array.prototype.slice.call(fileList || []);
+    if (!files.length) return;
+    if (S.fileBusy) {
+      setText($('fileStatus'), 'The previous batch of images is still processing; try again shortly');
+      return;
+    }
+    S.fileBusy = true;
+    var okCount = 0, failCount = 0;
+    setText($('fileStatus'), 'Processing 0 / ' + files.length + ' images…');
+    for (var i = 0; i < files.length; i++) {
+      var file = files[i];
+      try {
+        var bitmap = await loadImageFile(file);
+        var w = bitmap.naturalWidth || bitmap.width;
+        var h = bitmap.naturalHeight || bitmap.height;
+        if (!(w > 0) || !(h > 0)) throw new Error('Cannot determine image dimensions');
+        if (fileCanvas.width !== w || fileCanvas.height !== h) {
+          fileCanvas.width = w;
+          fileCanvas.height = h;
+        }
+        fileCtx.drawImage(bitmap, 0, 0, w, h);
+        if (bitmap.close) {
+          try { bitmap.close(); } catch (eClose) { /* ignore */ }
+        }
+        var img = fileCtx.getImageData(0, 0, w, h);
+        S.scans++;
+        var res = G.decodeFrameFromImage(img.data, w, h, S.imageHint || undefined);
+        if (res.ok) {
+          S.imageHint = { geometry: res.geometry, bbox: res.bbox };
+          S.lastGeometry = res.geometry.name;
+          S.decodedOk++;
+          S.lastReason = '—';
+          okCount++;
+          handleEvents(receiver.addFrame(res.frame));
+        } else {
+          S.bad++;
+          S.lastReason = res.reason || 'decode-failed';
+          failCount++;
+          pushLog('Image ' + file.name + ': decode failed (' + S.lastReason + ')');
+        }
+      } catch (err) {
+        S.bad++;
+        failCount++;
+        pushLog('Image ' + file.name + ': read/processing failed (' + (err && err.message ? err.message : String(err)) + ')');
+      }
+      setText($('fileStatus'), 'Processing ' + (i + 1) + ' / ' + files.length + ' images…');
+      renderUI(true);
+    }
+    setText($('fileStatus'), 'Processed ' + files.length + ' images: ' + okCount + ' succeeded, ' + failCount + ' failed');
+    S.fileBusy = false;
+    renderUI(true);
+  }
+
+  // -------------------------------------------------------------------------
+  // UI rendering (throttled)
+  // -------------------------------------------------------------------------
+  function renderUI(force) {
+    var t = now();
+    if (!force && (t - S.uiLast) < UI_THROTTLE_MS) return;
+    S.uiLast = t;
+
+    var p = receiver.progress();
+
+    // Capture & decode stats
+    setText($('stCapture'), S.captureText);
+    var geom = p.geometry || (S.lastGeometry !== '—' ? S.lastGeometry : null);
+    setText($('stSize'), S.sizeText + ' / ' + (geom ? geom : '—'));
+    // decode FPS over sliding window
+    var cutoff = t - FPS_WINDOW_MS;
+    while (S.decodeTimes.length && S.decodeTimes[0] < cutoff) S.decodeTimes.shift();
+    var fps = 0;
+    if (S.decodeTimes.length) {
+      var span = FPS_WINDOW_MS;
+      if (S.captureStartedAt) {
+        var elapsed = t - S.captureStartedAt;
+        if (elapsed < FPS_WINDOW_MS) span = Math.max(elapsed, 500);
+      }
+      fps = S.decodeTimes.length * 1000 / span;
+    }
+    setText($('stFps'), fps.toFixed(1) + ' fps');
+    setText($('stScans'), S.scans);
+    setText($('stDecoded'), S.decodedOk + ' / ' + S.bad);
+    setText($('stDup'), p.duplicates + ' / ' + p.parityReceived);
+    setText($('stRecovered'), p.recovered);
+    setText($('stLastReason'), S.lastReason || '—');
+
+    // Progress
+    var total = p.total || 0;
+    var received = p.received || 0;
+    var pct = 0;
+    if (total > 0) pct = Math.min(100, received / total * 100);
+    else if (p.complete) pct = 100;
+    var bar = $('bar');
+    bar.style.width = pct.toFixed(1) + '%';
+    if (p.complete) bar.classList.add('done'); else bar.classList.remove('done');
+
+    var badge = $('stGeomBadge');
+    if (geom) {
+      badge.hidden = false;
+      setText(badge, 'Current preset: ' + geom);
+    } else {
+      badge.hidden = true;
+    }
+
+    var progressLine;
+    if (p.transferId === null) {
+      progressLine = 'Waiting for frames… (click "Select screen/window and start recognition", or use image frames below for debugging)';
+    } else {
+      progressLine = 'Received ' + received + ' / ' + total + ' data frames (' + pct.toFixed(1) + '%)';
+      if (p.recovered > 0) progressLine += ' · ' + p.recovered + ' recovered by parity';
+      if (p.parityReceived > 0) progressLine += ' · ' + p.parityReceived + ' parity groups cached';
+      if (p.complete) progressLine += ' · complete';
+      if (p.error) progressLine += ' · last error: ' + p.error;
+    }
+    setText($('stProgressText'), progressLine);
+
+    var missing = p.missing || [];
+    if (!total) {
+      setText($('stMissing'), p.transferId === null ? '—' : 'none (total frames is 0)');
+    } else if (!missing.length) {
+      setText($('stMissing'), 'none');
+    } else {
+      var shown = missing.slice(0, MISSING_SHOW_LIMIT).join(', ');
+      if (missing.length > MISSING_SHOW_LIMIT) shown += ' … (' + missing.length + ' frames missing in total)';
+      setText($('stMissing'), shown);
+    }
+
+    // MANIFEST info
+    setText($('mfName'), p.name || '—');
+    setText($('mfSize'), p.fileSize === null || p.fileSize === undefined ? '—' : formatBytes(p.fileSize));
+    setText($('mfTransfer'), hex32(p.transferId));
+    setText($('mfSha'), p.sha256 ? p.sha256.slice(0, 16) : '—');
+    if (p.total || p.name) {
+      setText($('mfFrames'), (p.total || 0) + ' frames / ' + (p.capacity ? p.capacity + ' bytes' : '—'));
+    } else {
+      setText($('mfFrames'), '—');
+    }
+    if (p.capacity) {
+      var capGeom = geometryByCapacity(p.capacity);
+      setText($('mfCap'), capGeom ? (capGeom + ' (' + p.capacity + ' bytes/frame)') : String(p.capacity));
+    } else {
+      setText($('mfCap'), '—');
+    }
+
+    // Error card (keep progress visible)
+    var errorCard = $('errorCard');
+    if (S.error) {
+      errorCard.hidden = false;
+      setText($('errorText'), S.error);
+    } else {
+      errorCard.hidden = true;
+      setText($('errorText'), '');
+    }
+
+    // Done card
+    if (S.done) {
+      $('doneCard').hidden = false;
+    }
+
+    // Event log
+    if (S.logs.length) {
+      setText($('eventLog'), S.logs.slice(-30).join('\n'));
+    } else {
+      setText($('eventLog'), '—');
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Reset & controls
+  // -------------------------------------------------------------------------
+  function resetAll() {
+    receiver.reset();
+    S.hint = null;
+    S.imageHint = null;
+    S.scans = 0;
+    S.decodedOk = 0;
+    S.bad = 0;
+    S.lastReason = '—';
+    S.decodeTimes = [];
+    S.captureStartedAt = now();
+    S.lastGeometry = '—';
+    S.error = '';
+    S.fileBusy = false;
+    S.logs = [];
+    clearDone();
+    setText($('fileStatus'), '');
+    pushLog('Receiver reset');
+    renderUI(true);
+  }
+
+  $('btnStart').addEventListener('click', function () { startCapture(); });
+  $('btnStop').addEventListener('click', function () { if (S.streaming) stopCaptureInternal('Stopped'); });
+  $('btnReset').addEventListener('click', function () { resetAll(); });
+  $('fileInput').addEventListener('change', function (ev) {
+    var files = ev.target.files;
+    processImageFiles(files).then(function () {
+      try { ev.target.value = ''; } catch (e) { /* ignore */ }
+    }, function (err) {
+      pushLog('Image processing exception: ' + (err && err.message ? err.message : String(err)));
+      S.fileBusy = false;
+      renderUI(true);
+      try { ev.target.value = ''; } catch (e) { /* ignore */ }
+    });
+  });
+  video.addEventListener('loadedmetadata', function () {
+    if (video.videoWidth > 0 && video.videoHeight > 0) {
+      S.sizeText = video.videoWidth + ' × ' + video.videoHeight;
+      renderUI(true);
+    }
+  });
+
+  updateEnvHint();
+  updateButtons();
+  renderUI(true);
+  document.documentElement.setAttribute('data-oft-ready', '1');
+})();
+</script>
+</body>
+</html>

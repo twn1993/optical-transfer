@@ -1,0 +1,23 @@
+[package]
+name = "optical-encode-grid"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+description = "Optical Transfer grid encoder: file -> pixel-grid frames + offline viewer"
+license = "MIT"
+
+[[bin]]
+name = "optical-encode-grid"
+path = "src/main.rs"
+
+[lib]
+name = "optical_encode_grid"
+path = "src/lib.rs"
+
+[dependencies]
+png = "0.18"
+sha2 = { version = "0.11", default-features = false, features = ["alloc"] }
+base64 = { version = "0.23", default-features = false, features = ["std"] }
+
+[profile.release]
+opt-level = 2

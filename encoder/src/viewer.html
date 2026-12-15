@@ -1,0 +1,485 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Optical Transfer Grid Viewer</title>
+<script src="grid-data.js"></script>
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    background: #ffffff;
+    overflow: hidden;
+  }
+  body {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+  }
+  #stage {
+    display: none;
+    line-height: 0;
+    background: #ffffff;
+  }
+  #grid {
+    display: block;
+    background: #ffffff;
+    image-rendering: pixelated;
+    image-rendering: crisp-edges;
+  }
+  #overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 10;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #0f141a;
+    color: #e9eef4;
+    padding: 16px;
+    box-sizing: border-box;
+  }
+  #overlay.hidden {
+    display: none;
+  }
+  .panel {
+    width: min(640px, 100%);
+    box-sizing: border-box;
+    padding: 26px 30px 24px;
+    border-radius: 14px;
+    background: #1b242e;
+    box-shadow: 0 14px 48px rgba(0, 0, 0, 0.5);
+  }
+  .panel h1 {
+    margin: 0 0 14px;
+    font-size: 21px;
+    font-weight: 600;
+    letter-spacing: 0.3px;
+  }
+  .kv {
+    display: grid;
+    grid-template-columns: 92px 1fr;
+    gap: 7px 12px;
+    font-size: 14px;
+    line-height: 1.45;
+  }
+  .kv .key {
+    color: #93a3b5;
+  }
+  .kv .val {
+    color: #f2f6fa;
+    word-break: break-all;
+  }
+  #start-btn {
+    margin-top: 20px;
+    width: 100%;
+    padding: 13px 18px;
+    border: 0;
+    border-radius: 10px;
+    background: #2f81f7;
+    color: #ffffff;
+    font-size: 16px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  #start-btn:hover {
+    background: #4b94fa;
+  }
+  #start-btn:disabled {
+    background: #4a5563;
+    cursor: not-allowed;
+  }
+  .hint {
+    margin-top: 16px;
+    padding-top: 14px;
+    border-top: 1px solid #2a3644;
+    color: #93a3b5;
+    font-size: 12.5px;
+    line-height: 1.7;
+  }
+  #error-box {
+    margin-top: 12px;
+    color: #ff9a9a;
+    font-size: 13px;
+    white-space: pre-wrap;
+  }
+</style>
+</head>
+<body>
+<div id="stage"><canvas id="grid" width="0" height="0"></canvas></div>
+<div id="overlay">
+  <div class="panel">
+    <h1>Optical Transfer Grid Player</h1>
+    <div class="kv">
+      <div class="key">File name</div><div class="val" id="ov-file">-</div>
+      <div class="key">Total frames</div><div class="val" id="ov-frames">-</div>
+      <div class="key">Grid geometry</div><div class="val" id="ov-geometry">-</div>
+      <div class="key">Playback interval</div><div class="val" id="ov-interval">-</div>
+    </div>
+    <button id="start-btn" type="button">Start playback (full-screen)</button>
+    <div class="hint">
+      Clicking Start enters full-screen mode and loops through the grid frames; only a white background and the black/white grid remain on screen.<br>
+      Hotkeys: Space pause/resume · Left/Right step frames · +/- adjust interval · F toggle full-screen · R reset to this page · Esc exit full-screen
+    </div>
+    <div id="error-box"></div>
+  </div>
+</div>
+<script>
+(function () {
+  'use strict';
+
+  var G = (typeof window.OF_GRID === 'object' && window.OF_GRID) ? window.OF_GRID : null;
+
+  var stage = document.getElementById('stage');
+  var canvas = document.getElementById('grid');
+  var overlay = document.getElementById('overlay');
+  var startBtn = document.getElementById('start-btn');
+  var fileEl = document.getElementById('ov-file');
+  var framesEl = document.getElementById('ov-frames');
+  var geometryEl = document.getElementById('ov-geometry');
+  var intervalEl = document.getElementById('ov-interval');
+  var errorBox = document.getElementById('error-box');
+
+  var ctx = null;
+  var imageData = null;
+  var pixels = null;
+  var decodeBuf = null;
+
+  var ready = false;
+  var started = false;
+  var playing = false;
+  var frameIndex = 0;
+  var timerId = null;
+  var intervalMs = 120;
+  var startupMs = 1200;
+  var warmingUp = false;
+
+  var MIN_INTERVAL = 20;
+  var MAX_INTERVAL = 2000;
+  var INTERVAL_STEP = 10;
+
+  // RGBA little-endian pixel values for the Uint32Array view.
+  var probe = new ArrayBuffer(4);
+  new Uint32Array(probe)[0] = 0x01020304;
+  var LITTLE_ENDIAN = new Uint8Array(probe)[0] === 0x04;
+  var BLACK = LITTLE_ENDIAN ? 0xFF000000 : 0x000000FF;
+  var WHITE = 0xFFFFFFFF;
+
+  function setError(msg) {
+    errorBox.textContent = msg;
+  }
+
+  function updateIntervalText() {
+    intervalEl.textContent = intervalMs + ' ms';
+  }
+
+  function init() {
+    if (!G) {
+      setError('Could not load grid-data.js (window.OF_GRID is missing). Make sure viewer.html and grid-data.js are in the same directory.');
+      startBtn.disabled = true;
+      return;
+    }
+    var cols = Number(G.cols);
+    var rows = Number(G.rows);
+    var frames = G.frames;
+    if (!(cols > 0) || !(rows > 0) || !Array.isArray(frames) || frames.length === 0) {
+      setError('grid-data.js is invalid: missing cols/rows or frames is empty.');
+      startBtn.disabled = true;
+      return;
+    }
+    if (Number.isFinite(Number(G.intervalMs)) && Number(G.intervalMs) > 0) {
+      intervalMs = Math.round(Number(G.intervalMs));
+    }
+    if (Number.isFinite(Number(G.startupMs)) && Number(G.startupMs) >= 0) {
+      startupMs = Math.round(Number(G.startupMs));
+    }
+    G.cols = cols;
+    G.rows = rows;
+
+    fileEl.textContent = (typeof G.fileName === 'string' && G.fileName.length > 0)
+      ? G.fileName
+      : '(file name not provided by grid-data.js)';
+    framesEl.textContent = String(frames.length) + ' frames (looping)';
+    geometryEl.textContent = cols + ' × ' + rows + ' cells' + (G.grid ? ' (' + G.grid + ')' : '');
+    updateIntervalText();
+
+    canvas.width = cols;
+    canvas.height = rows;
+    ctx = canvas.getContext('2d', { alpha: false });
+    imageData = ctx.createImageData(cols, rows);
+    pixels = new Uint32Array(imageData.data.buffer);
+    ready = true;
+  }
+
+  // Integer scale k so every grid cell maps to k*k CSS pixels.
+  function layout() {
+    if (!G) {
+      return;
+    }
+    var kx = (window.innerWidth - 16) / G.cols;
+    var ky = (window.innerHeight - 16) / G.rows;
+    var k = Math.max(1, Math.floor(Math.min(kx, ky)));
+    canvas.style.width = (G.cols * k) + 'px';
+    canvas.style.height = (G.rows * k) + 'px';
+  }
+
+  // Decode ONLY the frame being shown (base64 -> bytes) and paint into the
+  // reused ImageData. Nothing is preloaded or cached across frames.
+  function renderFrame(index) {
+    if (!ready) {
+      return;
+    }
+    var frames = G.frames;
+    var n = frames.length;
+    index = ((index % n) + n) % n;
+    frameIndex = index;
+
+    var bin = atob(frames[index]);
+    var blen = bin.length;
+    if (!decodeBuf || decodeBuf.length < blen) {
+      decodeBuf = new Uint8Array(blen);
+    }
+    for (var i = 0; i < blen; i++) {
+      decodeBuf[i] = bin.charCodeAt(i);
+    }
+
+    var cols = G.cols;
+    var rows = G.rows;
+    var iw = cols - 2;
+    var ih = rows - 2;
+
+    // White background.
+    pixels.fill(WHITE);
+
+    // Black outer ring (1 cell wide).
+    var lastRow = (rows - 1) * cols;
+    for (var x = 0; x < cols; x++) {
+      pixels[x] = BLACK;
+      pixels[lastRow + x] = BLACK;
+    }
+    for (var y = 1; y < rows - 1; y++) {
+      pixels[y * cols] = BLACK;
+      pixels[y * cols + cols - 1] = BLACK;
+    }
+
+    // Inner cells, row-major, MSB -> LSB per byte; bit 1 = black, 0 = white.
+    var byteIndex = 0;
+    var bitMask = 0x80;
+    var p = cols + 1;
+    for (y = 0; y < ih; y++) {
+      for (x = 0; x < iw; x++) {
+        var b = byteIndex < blen ? decodeBuf[byteIndex] : 0;
+        if (b & bitMask) {
+          pixels[p] = BLACK;
+        }
+        p++;
+        bitMask >>= 1;
+        if (bitMask === 0) {
+          bitMask = 0x80;
+          byteIndex++;
+        }
+      }
+      p += 2; // skip the right ring cell and the next row's left ring cell
+    }
+
+    ctx.putImageData(imageData, 0, 0);
+  }
+
+  function clearTimer() {
+    if (timerId !== null) {
+      clearTimeout(timerId);
+      timerId = null;
+    }
+  }
+
+  function schedule() {
+    clearTimer();
+    warmingUp = false;
+    timerId = setTimeout(function () {
+      timerId = null;
+      if (!playing) {
+        return;
+      }
+      renderFrame(frameIndex + 1);
+      schedule();
+    }, intervalMs);
+  }
+
+  function finishWarmup() {
+    timerId = null;
+    if (!playing) {
+      warmingUp = false;
+      return;
+    }
+    warmingUp = false;
+    layout();
+    renderFrame(frameIndex + 1);
+    schedule();
+  }
+
+  function beginPlayback() {
+    overlay.classList.add('hidden');
+    stage.style.display = 'block';
+    layout();
+    playing = true;
+    renderFrame(frameIndex);
+    clearTimer();
+    // Warm-up: hold frame 0 for max(startupMs, intervalMs) so the full-screen
+    // switch and first render settle before cycling starts.
+    warmingUp = true;
+    timerId = setTimeout(finishWarmup, Math.max(intervalMs, startupMs));
+  }
+
+  function startPlayback() {
+    if (!ready || started) {
+      return;
+    }
+    started = true;
+    setError('');
+
+    var req = null;
+    try {
+      if (document.documentElement.requestFullscreen) {
+        req = document.documentElement.requestFullscreen({ navigationUI: 'hide' });
+      }
+    } catch (e) {
+      req = null;
+    }
+    if (req && typeof req.then === 'function') {
+      // Start even if fullscreen is refused by the browser.
+      req.then(beginPlayback, beginPlayback);
+    } else {
+      beginPlayback();
+    }
+  }
+
+  function togglePause() {
+    if (!started) {
+      return;
+    }
+    if (playing) {
+      playing = false;
+      warmingUp = false;
+      clearTimer();
+    } else {
+      playing = true;
+      schedule();
+    }
+  }
+
+  function stepFrame(delta) {
+    if (!started) {
+      return;
+    }
+    renderFrame(frameIndex + delta);
+    if (playing) {
+      warmingUp = false;
+      schedule();
+    }
+  }
+
+  function adjustInterval(delta) {
+    if (!started) {
+      return;
+    }
+    intervalMs = Math.max(MIN_INTERVAL, Math.min(MAX_INTERVAL, intervalMs + delta));
+    updateIntervalText();
+    if (playing && !warmingUp) {
+      schedule();
+    }
+  }
+
+  function toggleFullscreen() {
+    try {
+      if (document.fullscreenElement) {
+        if (document.exitFullscreen) {
+          var p1 = document.exitFullscreen();
+          if (p1 && typeof p1.catch === 'function') {
+            p1.catch(function () {});
+          }
+        }
+      } else if (document.documentElement.requestFullscreen) {
+        var p2 = document.documentElement.requestFullscreen({ navigationUI: 'hide' });
+        if (p2 && typeof p2.catch === 'function') {
+          p2.catch(function () {});
+        }
+      }
+    } catch (e) {
+      // Ignore fullscreen errors.
+    }
+  }
+
+  function resetViewer() {
+    if (!started) {
+      return;
+    }
+    playing = false;
+    started = false;
+    warmingUp = false;
+    clearTimer();
+    frameIndex = 0;
+    updateIntervalText();
+    stage.style.display = 'none';
+    overlay.classList.remove('hidden');
+    try {
+      if (document.fullscreenElement && document.exitFullscreen) {
+        var p = document.exitFullscreen();
+        if (p && typeof p.catch === 'function') {
+          p.catch(function () {});
+        }
+      }
+    } catch (e) {
+      // Ignore fullscreen errors.
+    }
+  }
+
+  window.addEventListener('resize', layout);
+  document.addEventListener('fullscreenchange', layout);
+
+  window.addEventListener('keydown', function (e) {
+    if (!ready) {
+      return;
+    }
+    if (!started) {
+      if (e.key === ' ' || e.key === 'Enter') {
+        e.preventDefault();
+        startPlayback();
+      }
+      return;
+    }
+    var k = e.key;
+    if (k === ' ' || k === 'Spacebar') {
+      e.preventDefault();
+      togglePause();
+    } else if (k === 'ArrowRight') {
+      e.preventDefault();
+      stepFrame(1);
+    } else if (k === 'ArrowLeft') {
+      e.preventDefault();
+      stepFrame(-1);
+    } else if (k === '+' || k === '=') {
+      e.preventDefault();
+      adjustInterval(INTERVAL_STEP);
+    } else if (k === '-' || k === '_') {
+      e.preventDefault();
+      adjustInterval(-INTERVAL_STEP);
+    } else if (k === 'f' || k === 'F') {
+      e.preventDefault();
+      toggleFullscreen();
+    } else if (k === 'r' || k === 'R') {
+      e.preventDefault();
+      resetViewer();
+    }
+  });
+
+  startBtn.addEventListener('click', startPlayback);
+
+  init();
+})();
+</script>
+</body>
+</html>
